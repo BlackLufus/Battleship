@@ -149,25 +149,25 @@ namespace Battleship.UI.Lobby
         private void ToggleButtonState(bool enable)
         {
             // Enable Connect and Private Game button
-            ConnectButton.IsEnabled = enable;
-            PrivateGameButton.IsEnabled = enable;
+            //ConnectButton.IsEnabled = enable;
+            //PrivateGameButton.IsEnabled = enable;
         }
 
         private void OnlineModusClick(object sender, RoutedEventArgs e)
         {
-            if (PublicRadioButton == null)
-                return;
+            //if (PublicRadioButton == null)
+            //    return;
 
-            if (PublicRadioButton.IsChecked == true)
-            {
-                PublicSettings.Visibility = Visibility.Visible;
-                PrivateSettings.Visibility = Visibility.Hidden;
-            }
-            else
-            {
-                PublicSettings.Visibility = Visibility.Hidden;
-                PrivateSettings.Visibility = Visibility.Visible;
-            }
+            //if (PublicRadioButton.IsChecked == true)
+            //{
+            //    PublicSettings.Visibility = Visibility.Visible;
+            //    PrivateSettings.Visibility = Visibility.Hidden;
+            //}
+            //else
+            //{
+            //    PublicSettings.Visibility = Visibility.Hidden;
+            //    PrivateSettings.Visibility = Visibility.Visible;
+            //}
         }
 
         private bool IsGameIdValid(string input, out string gameId)
@@ -239,65 +239,65 @@ namespace Battleship.UI.Lobby
         private async void ConnectButtonClick(object sender, RoutedEventArgs e)
         {
             // Create Exchange Handler object, add Connect handler and connect
-            if (PublicRadioButton.IsChecked == true)
-            {
-                if (!IsGameIdValid(GameId.Text, out string gameId))
-                    return;
+            //if (PublicRadioButton.IsChecked == true)
+            //{
+            //    if (!IsGameIdValid(GameId.Text, out string gameId))
+            //        return;
 
-                if (!IsPasswordValid(Password.Text, out string password))
-                    return;
+            //    if (!IsPasswordValid(Password.Text, out string password))
+            //        return;
 
-                exchangeHandler = new ExchangeHandler(gameId, password, Variables.Username, false);
-            }
-            else
-            {
-                if (!IsIpAddressValid(IPAddressInput.Text, out IPAddress? ipAddress))
-                    return;
+            //    exchangeHandler = new ExchangeHandler(gameId, password, Variables.Username, false);
+            //}
+            //else
+            //{
+            //    if (!IsIpAddressValid(IPAddressInput.Text, out IPAddress? ipAddress))
+            //        return;
 
-                if (!IsPortValid(PortInput.Text, out int port))
-                    return;
+            //    if (!IsPortValid(PortInput.Text, out int port))
+            //        return;
 
-                exchangeHandler = new ExchangeHandler(ipAddress!, port, Variables.Username, false);
-            }
+            //    exchangeHandler = new ExchangeHandler(ipAddress!, port, Variables.Username, false);
+            //}
 
             // Disable buttons
             ToggleButtonState(false);
 
             // Add ConnAck handler and connect
-            exchangeHandler.OnConnectAck += HandleConnAck;
+            //exchangeHandler.OnConnectAck += HandleConnAck;
             await exchangeHandler.Connect();
         }
 
         private async void PrivateGameButton_Click(object sender, RoutedEventArgs e)
         {
             // Create Exchange Handler object, add Connect handler and connect
-            if (PublicRadioButton.IsChecked == true)
-            {
-                if (!IsGameIdValid(GameId.Text, out string gameId))
-                    return;
+            //if (PublicRadioButton.IsChecked == true)
+            //{
+            //    if (!IsGameIdValid(GameId.Text, out string gameId))
+            //        return;
 
-                if (!IsPasswordValid(Password.Text, out string password))
-                    return;
+            //    if (!IsPasswordValid(Password.Text, out string password))
+            //        return;
 
-                exchangeHandler = new ExchangeHandler(gameId, password, Variables.Username, true);
-            }
-            else
-            {
-                if (!IsIpAddressValid(IPAddressInput.Text, out IPAddress? ipAddress))
-                    return;
+            //    exchangeHandler = new ExchangeHandler(gameId, password, Variables.Username, true);
+            //}
+            //else
+            //{
+            //    if (!IsIpAddressValid(IPAddressInput.Text, out IPAddress? ipAddress))
+            //        return;
 
-                if (!IsPortValid(PortInput.Text, out int port))
-                    return;
+            //    if (!IsPortValid(PortInput.Text, out int port))
+            //        return;
 
-                exchangeHandler = new ExchangeHandler(ipAddress!, port, Variables.Username, true);
-            }
+            //    exchangeHandler = new ExchangeHandler(ipAddress!, port, Variables.Username, true);
+            //}
 
             // Disable buttons
             ToggleButtonState(false);
 
             // Add ConnAck handler and connect
-            exchangeHandler.OnConnect += HandleConnect;
-            await exchangeHandler.Connect();
+            //exchangeHandler.OnConnect += HandleConnect;
+            //await exchangeHandler.Connect();
         }
 
         private async void BackButton_Click(object sender, RoutedEventArgs e)
@@ -314,6 +314,27 @@ namespace Battleship.UI.Lobby
 
             // Navigate back to previous page
             Navigation.NavigateBack();
+        }
+
+        private void GameEntries_Loaded(object sender, RoutedEventArgs e)
+        {
+            GameEntries.Children.Clear();
+            List<string> names = [
+                "CaptainBlue",
+                "AdmiralStorm",
+                "SeaWolf",
+                "IronFleet",
+                "BlackPearl"
+             ];
+            foreach (string name in names)
+            {
+                OnlineModeEntry entry = new OnlineModeEntry()
+                {
+                    Username = name,
+                    UID = Guid.NewGuid().ToString()
+                };
+                GameEntries.Children.Add(entry);
+            }
         }
     }
 }

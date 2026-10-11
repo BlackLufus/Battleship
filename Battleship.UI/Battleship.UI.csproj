@@ -6,6 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
   </PropertyGroup>
+  <ItemGroup>
+    <None Remove="Resources\Images\info.png" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Battleship.Core\Battleship.Core.csproj" />
@@ -30,6 +33,7 @@
     <Resource Include="Resources\Images\cruiser.png" />
     <Resource Include="Resources\Images\destroyer.png" />
     <Resource Include="Resources\Images\fire.png" />
+    <Resource Include="Resources\Images\info.png" />
     <Resource Include="Resources\Images\load-file.png" />
     <Resource Include="Resources\Images\multiplayer.png" />
     <Resource Include="Resources\Images\online.png" />

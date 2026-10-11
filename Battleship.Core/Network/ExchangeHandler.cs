@@ -1,5 +1,8 @@
 ﻿using System.Diagnostics;
+using System.Formats.Asn1;
 using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Battleship.Core.Game;
 
 namespace Battleship.Core.Network
@@ -302,6 +305,24 @@ namespace Battleship.Core.Network
 
             Debug.WriteLine("Ping task stopped!");
         }
+
+        /// <summary>
+        /// Send Anncounce packet
+        /// </summary>
+        /// <param name="username">The Username of the announcement</param>
+        /// <param name="gid">The game ID</param>
+        private async void SendAnnounce(string username, string gid)
+        {
+            var data = JsonSerializer.Serialize(new
+            {
+                username = username,
+                gid = gid,
+                timestamp = DateTime.UtcNow,
+            });
+            await service.Send(PacketCategory.ANNOUNCE, data);
+        }
+
+        private async void SendJoinRequest(string username, string gid, string )
 
         /// <summary>
         /// Send ping request

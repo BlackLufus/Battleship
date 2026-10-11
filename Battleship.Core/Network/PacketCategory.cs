@@ -9,6 +9,8 @@
             Value = value;
         }
 
+        public static readonly PacketCategory ANNOUNCE = new PacketCategory("Announce");
+        public static readonly PacketCategory JOIN = new PacketCategory("Join");
         public static readonly PacketCategory PING = new PacketCategory("Ping");
         public static readonly PacketCategory CONNECT = new PacketCategory("Connect");
         public static readonly PacketCategory CONNACK = new PacketCategory("ConnAck");
@@ -43,6 +45,8 @@
         {
             return value switch
             {
+                "Announce" => ANNOUNCE,
+                "Join" => JOIN,
                 "Ping" => PING,
                 "Connect" => CONNECT,
                 "ConnAck" => CONNACK,

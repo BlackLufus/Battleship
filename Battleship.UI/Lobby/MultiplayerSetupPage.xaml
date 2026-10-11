@@ -30,81 +30,219 @@
                 VerticalAlignment="Center"
                 FontSize="38"
                 Foreground="White"
-                Text="Verbindungseinstellungen" />
+                Text="Onlinemodus" />
             <Grid
                 Grid.Row="2"
-                Margin="0,20"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Center">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Border
-                    Grid.Row="0"
-                    Padding="50,40"
-                    Background="#4467F1A9">
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="10" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="20" />
-                            <RowDefinition Height="*" />
-                            <RowDefinition Height="10" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
+                Margin="3"
+                Background="#4467F1A9">
+
+                <Rectangle
+                    Height="30"
+                    VerticalAlignment="Top"
+                    IsHitTestVisible="False">
+
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Offset="0" Color="#4467F1A9" />
+                            <GradientStop Offset="1" Color="#00000000" />
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+
+                <Rectangle
+                    Height="30"
+                    VerticalAlignment="Bottom"
+                    IsHitTestVisible="False">
+
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Offset="0" Color="#00000000" />
+                            <GradientStop Offset="1" Color="#4467F1A9" />
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+
+                <StackPanel VerticalAlignment="Center">
+                    <Grid Grid.Row="1" HorizontalAlignment="Center">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Label
-                            Grid.Row="0"
-                            Grid.Column="0"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            Content="Wähle eine IP-Addresse"
-                            FontSize="24"
-                            FontWeight="Bold"
-                            Foreground="#EEE" />
-                        <Grid Grid.Row="2" Grid.Column="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <components:Input
-                                x:Name="AddressInput"
-                                Grid.Column="0"
-                                Width="Auto"
-                                HorizontalAlignment="Stretch"
+                        <StackPanel Grid.Row="0" Orientation="Horizontal">
+                            <RadioButton
+                                x:Name="PublicRadioButton"
                                 VerticalAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="OnlineModusClick"
+                                Content="Öffentlich"
                                 FontSize="24"
-                                Placeholder="192.168.178.100" />
+                                Foreground="White"
+                                GroupName="GameMode"
+                                IsChecked="True"
+                                Style="{StaticResource RadioButtonStyle}" />
+                            <RadioButton
+                                x:Name="PrivateRadioButton"
+                                VerticalAlignment="Center"
+                                VerticalContentAlignment="Center"
+                                Click="OnlineModusClick"
+                                Content="Lokal"
+                                FontSize="24"
+                                Foreground="White"
+                                GroupName="GameMode"
+                                Style="{StaticResource RadioButtonStyle}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid>
+                        <!--  Public settings over mqtt broker  -->
+                        <Grid
+                            x:Name="PublicSettings"
+                            Grid.Row="1"
+                            Visibility="Visible">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="20" />
+                                <RowDefinition Height="40" />
+                                <RowDefinition Height="15" />
+                                <RowDefinition Height="40" />
+                                <RowDefinition Height="10" />
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="1" HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="260" />
+                                    <ColumnDefinition Width="300" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="1"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    FontSize="24"
+                                    Foreground="White"
+                                    Text="Spiel-ID: " />
+                                <Grid Grid.Column="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <components:Input
+                                        x:Name="GameId"
+                                        Grid.Column="0"
+                                        Width="Auto"
+                                        HorizontalAlignment="Stretch"
+                                        VerticalAlignment="Center"
+                                        FontSize="24"
+                                        MaxChars="16"
+                                        Placeholder="z.B. Game_0815" />
+                                </Grid>
+                            </Grid>
+                            <Grid Grid.Row="3" HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="260" />
+                                    <ColumnDefinition Width="300" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="1"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    FontSize="24"
+                                    Foreground="White"
+                                    Text="Password: " />
+                                <Grid Grid.Column="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <components:Input
+                                        x:Name="Password"
+                                        Grid.Column="0"
+                                        Width="Auto"
+                                        HorizontalAlignment="Stretch"
+                                        VerticalAlignment="Center"
+                                        FontSize="24"
+                                        MaxChars="16"
+                                        Placeholder="z.b. abcdefghijklmnop" />
+                                </Grid>
+                            </Grid>
                         </Grid>
-                        <Label
-                            Grid.Row="4"
-                            Grid.Column="0"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            Content="Wähle einen Port"
-                            FontSize="24"
-                            FontWeight="Bold"
-                            Foreground="#EEE" />
-                        <Grid Grid.Row="6" Grid.Column="0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <components:Input
-                                x:Name="PortInput"
-                                Grid.Column="0"
-                                Width="Auto"
-                                HorizontalAlignment="Stretch"
-                                VerticalAlignment="Center"
-                                FontSize="24"
-                                Placeholder="8080" />
+
+                        <!--  Private settigs over a direct tcp connection  -->
+                        <Grid
+                            x:Name="PrivateSettings"
+                            Grid.Row="1"
+                            Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="20" />
+                                <RowDefinition Height="40" />
+                                <RowDefinition Height="15" />
+                                <RowDefinition Height="40" />
+                                <RowDefinition Height="10" />
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="1" HorizontalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                            </Grid>
+                            <Grid Grid.Row="1" HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="260" />
+                                    <ColumnDefinition Width="300" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="1"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    FontSize="24"
+                                    Foreground="White"
+                                    Text="IP Addresse: " />
+                                <Grid Grid.Column="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <components:Input
+                                        x:Name="IPAddressInput"
+                                        Grid.Column="0"
+                                        Width="Auto"
+                                        HorizontalAlignment="Stretch"
+                                        VerticalAlignment="Center"
+                                        FontSize="24"
+                                        MaxChars="15"
+                                        Placeholder="z.B. 192.168.x.x" />
+                                </Grid>
+                            </Grid>
+                            <Grid Grid.Row="3" HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="260" />
+                                    <ColumnDefinition Width="300" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock
+                                    Grid.Column="1"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Center"
+                                    FontSize="24"
+                                    Foreground="White"
+                                    Text="Port: " />
+                                <Grid Grid.Column="2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <components:Input
+                                        x:Name="PortInput"
+                                        Grid.Column="0"
+                                        Width="Auto"
+                                        HorizontalAlignment="Stretch"
+                                        VerticalAlignment="Center"
+                                        FontSize="24"
+                                        MaxChars="5"
+                                        Placeholder="z.B. 5000" />
+                                </Grid>
+                            </Grid>
                         </Grid>
                     </Grid>
-                </Border>
+                </StackPanel>
             </Grid>
 
             <Grid Grid.Row="4">
@@ -114,17 +252,19 @@
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Button
+                    x:Name="ConnectButton"
                     Grid.Column="0"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    Click="JoinButton_Click"
-                    Content="Beitreten" />
+                    Click="ConnectButtonClick"
+                    Content="Verbinden" />
                 <Button
+                    x:Name="PrivateGameButton"
                     Grid.Column="1"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
-                    Click="HostButton_Click"
-                    Content="Spiel erstellen" />
+                    Click="PrivateGameButton_Click"
+                    Content="Spiel Erstellen" />
                 <Button
                     Grid.Column="2"
                     HorizontalAlignment="Center"
