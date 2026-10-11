@@ -31,6 +31,18 @@ namespace Battleship.UI.Lobby
         private GameSetting.Mode mode;
         private static GameSettingsPage? instance;
 
+        // All possible Modes stored in a list
+        private List<(string, object)> gameModeList =
+        [
+            ("Normal", GameSetting.Mode.PlayerVsPlayer),
+            ("Computer", GameSetting.Mode.ComputerVsComputer),
+        ];
+        public List<(string, object)> GameModeList
+        {
+            get { return gameModeList; }
+            set { gameModeList = value; }
+        }
+
         // All possible boarder sizes stored in a list
         private List<(string, object)> sizeList = Enumerable
             .Range(5, 96)
@@ -55,6 +67,29 @@ namespace Battleship.UI.Lobby
         {
             get { return difficultList; }
             set { difficultList = value; }
+        }
+
+        private List<(string, object)> hitBonus =
+        [
+            ("Aus", false),
+            ("An", true)
+        ];
+
+        public List<(string, object)> HitBonus
+        {
+            get { return hitBonus; }
+            set { hitBonus = value; }
+        }
+
+        private List<(string, object)> restrictedArea =
+        [
+            ("An", true)
+        ];
+
+        public List<(string, object)> RestrictedArea
+        {
+            get { return restrictedArea; }
+            set { restrictedArea = value; }
         }
 
         public static GameSettingsPage Instance
@@ -166,8 +201,8 @@ namespace Battleship.UI.Lobby
             Debug.WriteLine("SelectedValue: " + mode);
             Debug.WriteLine("SelectedValue: " + FieldSize.SelectedValue);
             Debug.WriteLine("SelectedValue: " + FieldDifficult.SelectedValue);
-            Debug.WriteLine("SelectedValue: " + FieldHitBonus.IsChecked);
-            Debug.WriteLine("SelectedValue: " + FieldRestricedArea.IsChecked);
+            Debug.WriteLine("SelectedValue: " + FieldHitBonus.SelectedValue);
+            Debug.WriteLine("SelectedValue: " + FieldRestrictedArea.SelectedValue);
             Debug.WriteLine("SelectedValue: " + BattleshipAmount.Value);
             Debug.WriteLine("SelectedValue: " + CruiserAmount.Value);
             Debug.WriteLine("SelectedValue: " + SubmarineAmount.Value);
@@ -177,15 +212,15 @@ namespace Battleship.UI.Lobby
             Navigation.NavigateTo(
                 new FleetManagerPage(
                     new GameSetting(
-                        mode,
-                        (int)FieldSize.SelectedValue,
-                        (GameSetting.Difficult)FieldDifficult.SelectedValue,
-                        FieldHitBonus.IsChecked,
-                        FieldRestricedArea.IsChecked,
-                        BattleshipAmount.Value,
-                        CruiserAmount.Value,
-                        SubmarineAmount.Value,
-                        DestroyerAmount.Value
+                        (GameSetting.Mode)GameMode.SelectedValue!,
+                        (int)FieldSize.SelectedValue!,
+                        (GameSetting.Difficult)FieldDifficult.SelectedValue!,
+                        (bool)FieldHitBonus.SelectedValue!,
+                        (bool)FieldRestrictedArea.SelectedValue!,
+                        (int)BattleshipAmount.Value,
+                        (int)CruiserAmount.Value,
+                        (int)SubmarineAmount.Value,
+                        (int)DestroyerAmount.Value
                     ),
                     exchangeHandler
                 )
@@ -222,28 +257,21 @@ namespace Battleship.UI.Lobby
             {
                 // Send Settings
                 exchangeHandler?.SendSettings(
-                    (int)FieldSize.SelectedValue,
-                    FieldHitBonus.IsChecked,
-                    FieldRestricedArea.IsChecked,
+                    (int)FieldSize.SelectedValue!,
+                    (bool)FieldHitBonus.SelectedValue!,
+                    (bool)FieldRestrictedArea.SelectedValue!,
                     0,
-                    BattleshipAmount.Value,
-                    CruiserAmount.Value,
-                    SubmarineAmount.Value,
-                    DestroyerAmount.Value
+                    (int)BattleshipAmount.Value,
+                    (int)CruiserAmount.Value,
+                    (int)SubmarineAmount.Value,
+                    (int)DestroyerAmount.Value
                 );
             }
             // Singleplayer procedure
             else
             {
-                foreach (RadioButton radio in ((StackPanel)GameModeGroup.Content).Children)
-                {
-                    if (radio.IsChecked == true)
-                    {
-                        mode = radio.Content.Equals("Normal")
-                            ? GameSetting.Mode.PlayerVsComputer
-                            : GameSetting.Mode.ComputerVsComputer;
-                    }
-                }
+                mode = (GameSetting.Mode)GameMode.SelectedValue!;
+
                 // Apply settings
                 ApplySettings();
             }

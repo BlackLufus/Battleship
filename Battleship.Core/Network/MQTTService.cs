@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using Battleship.Core.Security;
 using Mqtt.Client;
+using Mqtt.Core;
 
 namespace Battleship.Core.Network
 {

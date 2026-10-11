@@ -13,14 +13,17 @@ namespace Battleship.UI.Resources.Components
         public Selector()
         {
             InitializeComponent();
+
+            // Jede Selector-Instanz erhält ihre eigene Liste.
+            Items = new List<(string, object)>();
         }
 
         public static readonly DependencyProperty SelectedItemProperty =
             DependencyProperty.Register(
-                "SelectedItem",
+                nameof(SelectedItem),
                 typeof(string),
                 typeof(Selector),
-                new PropertyMetadata("")
+                new PropertyMetadata(string.Empty)
             );
 
         public string SelectedItem
@@ -30,21 +33,21 @@ namespace Battleship.UI.Resources.Components
         }
 
         public static readonly DependencyProperty IndexProperty = DependencyProperty.Register(
-            "Index",
-            typeof(string),
+            nameof(Index),
+            typeof(int),
             typeof(Selector),
-            new PropertyMetadata("0")
+            new PropertyMetadata(0)
         ); // Standardwert 0
 
-        public string Index
+        public int Index
         {
-            get { return (string)GetValue(IndexProperty); }
+            get { return (int)GetValue(IndexProperty); }
             set { SetValue(IndexProperty, value); }
         }
 
         // DependencyProperty für die Items (Liste von Strings)
         public static readonly DependencyProperty ItemsProperty = DependencyProperty.Register(
-            "Items",
+            nameof(Items),
             typeof(List<(string, object)>),
             typeof(Selector),
             new PropertyMetadata(new List<(string, object)>())
@@ -63,18 +66,32 @@ namespace Battleship.UI.Resources.Components
             set { SetSelectedItem(value); }
         }
 
-        public object SelectedValue
+        public object? SelectedValue
         {
-            get { return Items[selectedIndex].Item2; }
+            get { return selectedIndex >= 0 && selectedIndex < Items.Count ? Items[selectedIndex].Item2 : null; }
         }
 
         private void SetSelectedItem(int index)
         {
-            if (index >= 0 && index < Items.Count)
-            {
-                SelectedItem = Items[index].Item1;
-                selectedIndex = index;
-            }
+            if (Items == null)
+                return;
+
+            if (index < 0 || index >= Items.Count)
+                index = 0;
+
+            selectedIndex = index;
+            SelectedItem = Items[index].Item1;
+
+            UpdateArrowStates();
+        }
+
+        private void UpdateArrowStates()
+        {
+            LeftArrow.IsEnabled =
+                selectedIndex > 0;
+
+            RightArrow.IsEnabled =
+                Items != null && selectedIndex < Items.Count - 1;
         }
 
         // Linker Pfeil-Click-Event-Handler
@@ -89,9 +106,16 @@ namespace Battleship.UI.Resources.Components
             SetSelectedItem(selectedIndex + 1);
         }
 
-        private void TextBox_Loaded(object sender, RoutedEventArgs e)
+        private void UserControl_Loaded(object sender, RoutedEventArgs e)
         {
-            SetSelectedItem(selectedIndex == -1 ? int.Parse(Index) : selectedIndex);
+            if (Items != null && Items.Count > 0)
+            {
+                SetSelectedItem(Index);
+            }
+            else
+            {
+                UpdateArrowStates();
+            }
         }
     }
 }
