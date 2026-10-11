@@ -23,9 +23,23 @@ namespace Battleship.UI.Lobby
     {
         private static GeneralSettingsPage? instance;
 
+        private List<(string, object)> darkmode =
+        [
+            ("Aus", false),
+            ("An", true)
+        ];
+
+        public List<(string, object)> DarkmodeList
+        {
+            get { return darkmode; }
+            set { darkmode = value; }
+        }
+
         private GeneralSettingsPage()
         {
             InitializeComponent();
+
+            this.DataContext = this;
         }
 
         public static GeneralSettingsPage get()

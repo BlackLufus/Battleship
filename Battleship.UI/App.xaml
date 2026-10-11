@@ -196,7 +196,23 @@
                                     <Thumb>
                                         <Thumb.Template>
                                             <ControlTemplate TargetType="{x:Type Thumb}">
-                                                <Border Background="#FF176B45" />
+                                                <Border x:Name="ThumbBorder" Background="#CC000000" />
+                                                <ControlTemplate.Triggers>
+                                                    <!--  Maus über dem Schieber  -->
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="ThumbBorder" Property="Background" Value="#CC101010" />
+                                                    </Trigger>
+
+                                                    <!--  Maustaste gedrückt  -->
+                                                    <Trigger Property="IsDragging" Value="True">
+                                                        <Setter TargetName="ThumbBorder" Property="Background" Value="#CC202020" />
+                                                    </Trigger>
+
+                                                    <!--  Schieber deaktiviert  -->
+                                                    <Trigger Property="IsEnabled" Value="False">
+                                                        <Setter TargetName="ThumbBorder" Property="Background" Value="#CC101010" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
                                             </ControlTemplate>
                                         </Thumb.Template>
                                     </Thumb>

@@ -33,8 +33,6 @@
                 Text="Spieleinstellungen" />
             <Grid Grid.Row="2" Margin="3">
 
-                <Grid.Resources />
-
                 <!--  Oberer Verlauf: Schwarz zu Transparent  -->
                 <Rectangle
                     Height="30"
@@ -65,7 +63,7 @@
                 <ScrollViewer
                     Grid.Row="2"
                     HorizontalScrollBarVisibility="Disabled"
-                    VerticalScrollBarVisibility="Auto">
+                    VerticalScrollBarVisibility="Visible">
                     <ScrollViewer.Resources>
                         <Style BasedOn="{StaticResource GreenScrollBar}" TargetType="{x:Type ScrollBar}" />
                     </ScrollViewer.Resources>
@@ -128,13 +126,6 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <!--<Button Grid.Column="0" Width="30" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <TextBlock Text="-" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" Height="37" />
-                                    </Button>
-                                    <TextBlock Grid.Column="1" Text="10x10" Width="160" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" Background="White" />
-                                    <Button Grid.Column="2" Width="30" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                        <TextBlock Text="+" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" Height="37" />
-                                    </Button>-->
                                     <component:Selector
                                         x:Name="FieldSize"
                                         Width="260"
@@ -160,13 +151,6 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <!--<Button Grid.Column="0" Width="30" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <TextBlock Text="-" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" Height="37" />
-                                    </Button>
-                                    <TextBlock Grid.Column="1" Text="10x10" Width="160" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center" Background="White" />
-                                    <Button Grid.Column="2" Width="30"  HorizontalAlignment="Left" VerticalAlignment="Center">
-                                        <TextBlock Text="+" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center" Height="37" />
-                                    </Button>-->
                                     <component:Selector
                                         x:Name="FieldDifficult"
                                         Width="260"
@@ -192,7 +176,6 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <!--<Button Grid.Column="0" Width="260" Content="On/Off" HorizontalAlignment="Center" VerticalAlignment="Center" />-->
                                     <component:Selector
                                         x:Name="FieldHitBonus"
                                         Width="260"
@@ -218,7 +201,6 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <!--<Button Grid.Column="0" Width="260" Content="On/Off" HorizontalAlignment="Center" VerticalAlignment="Center" />-->
                                     <component:Selector
                                         x:Name="FieldRestrictedArea"
                                         Width="260"
@@ -244,7 +226,7 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <component:SliderButton
+                                    <component:Slider
                                         x:Name="BattleshipAmount"
                                         Width="260"
                                         MaxValue="10"
@@ -270,7 +252,7 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <component:SliderButton
+                                    <component:Slider
                                         x:Name="CruiserAmount"
                                         Width="260"
                                         MaxValue="10"
@@ -296,7 +278,7 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <component:SliderButton
+                                    <component:Slider
                                         x:Name="SubmarineAmount"
                                         Width="260"
                                         MaxValue="10"
@@ -322,7 +304,7 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <component:SliderButton
+                                    <component:Slider
                                         x:Name="DestroyerAmount"
                                         Width="260"
                                         MaxValue="10"

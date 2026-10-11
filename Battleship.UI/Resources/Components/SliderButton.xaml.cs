@@ -19,9 +19,9 @@ namespace Battleship.UI.Resources.Components
     /// <summary>
     /// Interaktionslogik für Slider.xaml
     /// </summary>
-    public partial class SliderButton : UserControl
+    public partial class Slider : UserControl
     {
-        public SliderButton()
+        public Slider()
         {
             InitializeComponent();
         }
@@ -31,7 +31,7 @@ namespace Battleship.UI.Resources.Components
             DependencyProperty.Register(
                 nameof(MinValue),
                 typeof(double),
-                typeof(SliderButton),
+                typeof(Slider),
                 new PropertyMetadata(0.0));
 
         public double MinValue
@@ -45,7 +45,7 @@ namespace Battleship.UI.Resources.Components
             DependencyProperty.Register(
                 nameof(MaxValue),
                 typeof(double),
-                typeof(SliderButton),
+                typeof(Slider),
                 new PropertyMetadata(100.0));
 
         public double MaxValue
@@ -59,7 +59,7 @@ namespace Battleship.UI.Resources.Components
             DependencyProperty.Register(
                 nameof(StartValue),
                 typeof(double),
-                typeof(SliderButton),
+                typeof(Slider),
                 new PropertyMetadata(0.0));
 
         public double StartValue
@@ -72,7 +72,7 @@ namespace Battleship.UI.Resources.Components
             DependencyProperty.Register(
                 nameof(TickFrequency),
                 typeof(double),
-                typeof(SliderButton),
+                typeof(Slider),
                 new PropertyMetadata(1.0));
 
         public double TickFrequency
@@ -87,16 +87,28 @@ namespace Battleship.UI.Resources.Components
             set => ValueSlider.Value = value;
         }
 
+        private void UpdatePopupPosition()
+        {
+            ValuePopup.Dispatcher.BeginInvoke(
+            new Action(() =>
+            {
+                double popupWidth = ValuePopup.ActualWidth;
+                Canvas.SetLeft(ValuePopup, -popupWidth / 2);
+            }),
+            System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+
         private void Slider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
-            Debug.WriteLine(e.NewValue);
             ValueLabel.Content = e.NewValue.ToString("0");
+            UpdatePopupPosition();
         }
 
         private void Slider_MouseDown(object sender, MouseButtonEventArgs e)
         {
             Debug.WriteLine("MouseDown");
             ValueCanvas.Visibility = Visibility.Visible;
+            UpdatePopupPosition();
         }
 
         private void Slider_MouseUp(object sender, MouseButtonEventArgs e)

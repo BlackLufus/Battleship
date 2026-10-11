@@ -28,15 +28,10 @@ namespace Battleship.UI.Lobby
     {
         private readonly ExchangeHandler? exchangeHandler;
 
-        private GameSetting.Mode mode;
         private static GameSettingsPage? instance;
 
         // All possible Modes stored in a list
-        private List<(string, object)> gameModeList =
-        [
-            ("Normal", GameSetting.Mode.PlayerVsPlayer),
-            ("Computer", GameSetting.Mode.ComputerVsComputer),
-        ];
+        private List<(string, object)> gameModeList;
         public List<(string, object)> GameModeList
         {
             get { return gameModeList; }
@@ -45,7 +40,7 @@ namespace Battleship.UI.Lobby
 
         // All possible boarder sizes stored in a list
         private List<(string, object)> sizeList = Enumerable
-            .Range(5, 96)
+            .Range(5, 26)
             .Select(i => ($"{i}x{i}", (object)i))
             .ToList();
         public List<(string, object)> SizeList
@@ -104,6 +99,13 @@ namespace Battleship.UI.Lobby
 
         public GameSettingsPage()
         {
+            // Set game mode to PlayerVsPlayer
+            gameModeList =
+            [
+                ("Normal", GameSetting.Mode.PlayerVsComputer),
+                ("Computer", GameSetting.Mode.ComputerVsComputer),
+            ];
+
             InitializeComponent();
 
             // Setze das DataContext, damit das Binding funktioniert
@@ -119,7 +121,9 @@ namespace Battleship.UI.Lobby
             this.exchangeHandler.OnSettingsAck += HandleSettingsAck;
 
             // Set game mode to PlayerVsPlayer
-            mode = GameSetting.Mode.PlayerVsPlayer;
+            gameModeList = [
+                ("Online", GameSetting.Mode.PlayerVsPlayer),
+            ];
 
             InitializeComponent();
 
@@ -198,7 +202,7 @@ namespace Battleship.UI.Lobby
         /// </summary>
         private void ApplySettings()
         {
-            Debug.WriteLine("SelectedValue: " + mode);
+            Debug.WriteLine("SelectedValue: " + GameMode.SelectedValue);
             Debug.WriteLine("SelectedValue: " + FieldSize.SelectedValue);
             Debug.WriteLine("SelectedValue: " + FieldDifficult.SelectedValue);
             Debug.WriteLine("SelectedValue: " + FieldHitBonus.SelectedValue);
@@ -253,7 +257,7 @@ namespace Battleship.UI.Lobby
         private void ApplyButton_Click(object sender, RoutedEventArgs e)
         {
             // Multiplayer procedure
-            if (mode == GameSetting.Mode.PlayerVsPlayer)
+            if ((GameSetting.Mode)GameMode.SelectedValue! == GameSetting.Mode.PlayerVsPlayer)
             {
                 // Send Settings
                 exchangeHandler?.SendSettings(
@@ -270,8 +274,6 @@ namespace Battleship.UI.Lobby
             // Singleplayer procedure
             else
             {
-                mode = (GameSetting.Mode)GameMode.SelectedValue!;
-
                 // Apply settings
                 ApplySettings();
             }
