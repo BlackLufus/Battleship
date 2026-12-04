@@ -1,0 +1,54 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      MQTT_PACKAGES_READ_TOKEN:
+        description: Optional classic PAT with read:packages access to the MQTT packages
+        required: false
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore packages
+        env:
+          NuGetPackageSourceCredentials_github: Username=${{ github.actor }};Password=${{ secrets.MQTT_PACKAGES_READ_TOKEN || github.token }};ValidAuthenticationTypes=Basic
+        run: dotnet restore Battleship.sln --configfile NuGet.Config
+
+      - name: Build solution
+        run: dotnet build Battleship.sln --configuration Release --no-restore
+
+      - name: Run tests
+        run: dotnet test Battleship.Core.Tests/Battleship.Core.Tests.csproj --configuration Release --no-build --no-restore --logger trx --results-directory artifacts/test-results
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/test-results/*.trx
+          if-no-files-found: warn

@@ -1,0 +1,149 @@
+name: Create Battleship release
+run-name: Release (${{ inputs.version_type }}, ${{ inputs.version || 'automatic version' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_type:
+        description: Version increment, or custom for an explicit version
+        required: true
+        default: patch
+        type: choice
+        options:
+          - major
+          - minor
+          - patch
+          - custom
+      version:
+        description: 'Custom version only (for example 1.0.0, v1.2.3 or 2.0.0-rc.1)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: read
+
+# Serialize releases so automatic increments cannot select the same version.
+concurrency:
+  group: battleship-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  version:
+    name: Select release version
+    runs-on: windows-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - name: Check out the selected commit and all tags
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select and validate version
+        id: version
+        env:
+          VERSION_TYPE: ${{ inputs.version_type }}
+          CUSTOM_VERSION: ${{ inputs.version }}
+        run: |
+          $release = ./scripts/Get-ReleaseVersion.ps1 -Bump $env:VERSION_TYPE -Version $env:CUSTOM_VERSION
+          "version=$($release.Version)" >> $env:GITHUB_OUTPUT
+          "tag=$($release.Tag)" >> $env:GITHUB_OUTPUT
+          "prerelease=$($release.IsPrerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "### Selected release: $($release.Tag)" >> $env:GITHUB_STEP_SUMMARY
+          "Commit: $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+
+  tests:
+    name: Verify release
+    uses: ./.github/workflows/tests.yml
+    secrets:
+      MQTT_PACKAGES_READ_TOKEN: ${{ secrets.MQTT_PACKAGES_READ_TOKEN }}
+
+  build:
+    name: Build Windows release
+    needs: [version, tests]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      RELEASE_TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - name: Check out the tested commit
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish self-contained Windows application
+        env:
+          NuGetPackageSourceCredentials_github: Username=${{ github.actor }};Password=${{ secrets.MQTT_PACKAGES_READ_TOKEN || github.token }};ValidAuthenticationTypes=Basic
+        run: |
+          dotnet publish Battleship.UI/Battleship.UI.csproj --configuration Release --runtime win-x64 --self-contained true --output artifacts/publish -p:Version=$env:RELEASE_VERSION -p:ContinuousIntegrationBuild=true -p:PublishTrimmed=false -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath artifacts/publish/Battleship.UI.exe)) {
+            throw 'The published Windows application was not found.'
+          }
+
+      - name: Package application and checksum
+        run: |
+          Copy-Item -LiteralPath LICENSE -Destination artifacts/publish/Battleship-LICENSE.txt
+          New-Item -ItemType Directory -Path artifacts/release -Force | Out-Null
+          $archiveName = "Battleship-$env:RELEASE_TAG-win-x64.zip"
+          $archivePath = Join-Path artifacts/release $archiveName
+          Compress-Archive -Path artifacts/publish/* -DestinationPath $archivePath
+          $checksum = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText("$archivePath.sha256", "$checksum  $archiveName`n", [System.Text.UTF8Encoding]::new($false))
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v6
+        with:
+          name: battleship-release
+          path: artifacts/release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download tested release files
+        uses: actions/download-artifact@v6
+        with:
+          name: battleship-release
+          path: release
+
+      - name: Create and publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          flags=()
+          if [[ "$PRERELEASE" == "true" ]]; then
+            flags+=(--prerelease)
+          fi
+          # Creating the ref atomically rejects tags pushed after version selection.
+          gh api "repos/$GH_REPO/git/refs" --method POST -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$SOURCE_SHA" --silent
+          gh release create "$RELEASE_TAG" release/* --verify-tag --title "Battleship $RELEASE_TAG" --generate-notes --draft "${flags[@]}"
+          gh release edit "$RELEASE_TAG" --draft=false
