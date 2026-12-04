@@ -1,7 +1,6 @@
 ﻿using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Battleship.Core.Security
 {
@@ -16,26 +15,27 @@ namespace Battleship.Core.Security
 
         private static string RandomString(int length)
         {
-            // https://stackoverflow.com/questions/1344221/how-can-i-generate-random-alphanumeric-strings
-            var random = new Random();
+            // Generate each character with a cryptographically secure random source.
             const string chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
             return new string(
-                Enumerable.Repeat(chars, length).Select(s => s[random.Next(s.Length)]).ToArray()
+                Enumerable.Range(0, length)
+                    .Select(_ => chars[RandomNumberGenerator.GetInt32(chars.Length)])
+                    .ToArray()
             );
         }
 
         public static string? Encrypt(string plaintext, string key)
         {
-            Debug.WriteLine($"plaintext {plaintext} key {key}");
-            // https://ironpdf.com/de/blog/net-help/csharp-aes-encryption/
-            if (!Regex.IsMatch(key, pattern))
+            byte[]? keyBytes = GetKeyBytes(key);
+            if (keyBytes == null)
                 return null;
 
             // Create a new instance of the AES encryption algorithm
             using (Aes aes = Aes.Create())
             {
-                aes.Key = Encoding.UTF8.GetBytes(key);
-                aes.IV = new byte[16]; // Initialization vector (IV)
+                aes.Key = keyBytes;
+                // Preserve the existing wire format for legacy MQTT connections.
+                aes.IV = new byte[16];
                 // Create an encryptor to perform the stream transform
                 ICryptoTransform encryptor = aes.CreateEncryptor(aes.Key, aes.IV);
                 // Create the streams used for encryption
@@ -51,7 +51,7 @@ namespace Battleship.Core.Security
                             sw.Write(plaintext);
                         }
                     }
-                    // Store the encrypted data in the public static byte array
+                    // Return the encrypted payload in the existing Base64 format.
                     var encryptedData = ms.ToArray();
 
                     return Convert.ToBase64String(encryptedData);
@@ -62,55 +62,61 @@ namespace Battleship.Core.Security
         // Method to decrypt data
         public static string? Decrypt(string ciphertext, string key)
         {
-            Debug.WriteLine($"ciphertext {ciphertext} key {key}");
-            // https://ironpdf.com/de/blog/net-help/csharp-aes-encryption/
-            if (!Regex.IsMatch(key, pattern))
+            byte[]? keyBytes = GetKeyBytes(key);
+            if (keyBytes == null || string.IsNullOrEmpty(ciphertext))
                 return null;
 
-            using (Aes aes = Aes.Create())
+            try
             {
-                aes.Key = Encoding.UTF8.GetBytes(key);
-                aes.IV = new byte[16]; // Initialization vector (IV)
-                // Create a decryptor to perform the stream transform
-                ICryptoTransform decryptor = aes.CreateDecryptor(aes.Key, aes.IV);
-                // Create the streams used for decryption
-                using (MemoryStream ms = new MemoryStream(Convert.FromBase64String(ciphertext)))
+                using (Aes aes = Aes.Create())
                 {
-                    using (CryptoStream cs = new CryptoStream(ms, decryptor, CryptoStreamMode.Read))
+                    aes.Key = keyBytes;
+                    // Preserve the existing wire format for legacy MQTT connections.
+                    aes.IV = new byte[16];
+                    // Create a decryptor to perform the stream transform.
+                    using ICryptoTransform decryptor = aes.CreateDecryptor(aes.Key, aes.IV);
+                    using (MemoryStream ms = new MemoryStream(Convert.FromBase64String(ciphertext)))
                     {
-                        using (StreamReader sr = new StreamReader(cs))
+                        using (CryptoStream cs = new CryptoStream(ms, decryptor, CryptoStreamMode.Read))
                         {
-                            try
+                            using (StreamReader sr = new StreamReader(cs))
                             {
                                 return sr.ReadToEnd();
-                            }
-                            catch (Exception e)
-                            {
-                                Debug.WriteLine(e.Message);
-                                return null;
                             }
                         }
                     }
                 }
             }
+            catch (FormatException)
+            {
+                return null;
+            }
+            catch (CryptographicException)
+            {
+                return null;
+            }
+        }
+
+        private static byte[]? GetKeyBytes(string key)
+        {
+            if (string.IsNullOrEmpty(key))
+                return null;
+
+            byte[] keyBytes = Encoding.UTF8.GetBytes(key);
+            return keyBytes.Length is 16 or 24 or 32 ? keyBytes : null;
         }
 
         public static void test()
         {
-            // Just an example to show how to use it proper.
+            // Report only the round-trip result; never log keys or payloads.
             string plaintext = "This is some sensitive data!";
-            string key = "abcdefghijklmnop";
-
-            Debug.WriteLine(plaintext);
-            Debug.WriteLine($"key: {key} ({Regex.IsMatch(key, pattern)})");
+            string key = CreateKey();
 
             var ciphertext = Encrypt(plaintext, key);
 
-            Debug.WriteLine(ciphertext);
-
             var decrypted = Decrypt(ciphertext!, key);
 
-            Debug.WriteLine(decrypted);
+            Debug.WriteLine($"AES round-trip succeeded: {decrypted == plaintext}");
         }
     }
 }

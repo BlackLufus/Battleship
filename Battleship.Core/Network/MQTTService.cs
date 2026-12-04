@@ -66,9 +66,9 @@ namespace Battleship.Core.Network
         /// </summary>
         public async Task Connect(Action callback)
         {
-            string mqttUsername = $"{username}";
+            string mqttClientId = Guid.NewGuid().ToString("N")[..23];
 
-            await mqttClient.Connect(address, port, mqttUsername);
+            await mqttClient.Connect(address, port, mqttClientId);
             Debug.WriteLine($"Is host {isHost}");
             if (isHost)
             {
@@ -94,7 +94,6 @@ namespace Battleship.Core.Network
         /// <param name="data">The data to send to a specific topic</param>
         public async Task Send(PacketCategory category, string data)
         {
-            Debug.WriteLine($" >>> {category} >>> {data}");
             string? cipherText = AdvancedEncryptionStandard.Encrypt(data, key);
             if (cipherText == null)
                 return;
@@ -114,6 +113,8 @@ namespace Battleship.Core.Network
         /// <param name="retain">An indicator to determine whether a message was retained</param>
         private void OnReceive(string topic, string cipherText, QualityOfService qos, bool retain)
         {
+            try
+            {
             string category = topic.Split('/').Last();
             Debug.WriteLine($"Data received from category {category}");
             PacketCategory topicCategory = PacketCategory.Get(category);
@@ -121,9 +122,12 @@ namespace Battleship.Core.Network
             Debug.WriteLine($" <<< DataEncryption success: {data == null}");
             if (data == null)
                 return;
-            string sender = isHost ? "client" : "host";
-            Debug.WriteLine($" >>> Receive: {sender} >>> {category} >>> {data}");
             OnDataReceived?.Invoke(topicCategory, data);
+            }
+            catch (ArgumentException)
+            {
+                // Ignore unknown packet categories on the shared broker.
+            }
         }
 
         /// <summary>

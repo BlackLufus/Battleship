@@ -1,20 +1,6 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Linq;
 using System.Net;
-using System.Text;
-using System.Text.RegularExpressions;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Navigation;
-using System.Windows.Shapes;
 using Battelship.UI.Lobby;
 using Battleship.Core.Global;
 using Battleship.Core.Network;
@@ -24,295 +10,372 @@ using Battleship.UI.Resources.Components;
 namespace Battleship.UI.Lobby
 {
     /// <summary>
-    /// Interaktionslogik für OnlinePage.xaml
+    /// Lists available MQTT sessions and hands a paired transport to the game pages.
     /// </summary>
     public partial class OnlinePage : Page
     {
         private ExchangeHandler? exchangeHandler;
+        private MqttLobbyService? lobbyService;
+        private CancellationTokenSource? operationCancellation;
+        private Task cleanupTask = Task.CompletedTask;
+        private bool isBusy;
+        private bool isActive;
+        private bool transportTransferred;
         private static OnlinePage? instance;
 
-        public static OnlinePage Instance
-        {
-            get
-            {
-                instance ??= new OnlinePage();
-                return instance;
-            }
-        }
+        public static OnlinePage Instance => instance ??= new OnlinePage();
 
         private OnlinePage()
         {
             InitializeComponent();
         }
 
-        private void HandleSettings(
-            int size,
-            bool hitBonus,
-            bool restrictedArea,
-            int carrierAmount,
-            int battleshipAmount,
-            int cruiserAmount,
-            int submarineAmount,
-            int destroyerAmount
-        )
+        private async void Page_Loaded(object sender, RoutedEventArgs e)
+        {
+            isActive = true;
+            transportTransferred = false;
+            await cleanupTask;
+            if (isActive && PublicRadioButton.IsChecked == true)
+                await StartLobbyAsync();
+            UpdateButtons();
+        }
+
+        private async void Page_Unloaded(object sender, RoutedEventArgs e)
+        {
+            isActive = false;
+            operationCancellation?.Cancel();
+            cleanupTask = ReleaseConnectionAsync(transportTransferred);
+            await cleanupTask;
+        }
+
+        private async Task StartLobbyAsync()
+        {
+            if (lobbyService != null || !isActive)
+                return;
+
+            isBusy = true;
+            StatusText.Text = "Verbindung zum MQTT-Broker wird aufgebaut …";
+            UpdateButtons();
+            var service = new MqttLobbyService(Variables.Username);
+            lobbyService = service;
+            service.SessionsChanged += HandleSessionsChanged;
+            service.PeerJoined += HandlePeerJoined;
+            service.ConnectionLost += HandleBrokerDisconnect;
+            try
+            {
+                await service.ConnectLobbyAsync();
+                if (lobbyService != service || !isActive)
+                    return;
+                StatusText.Text = "Session starten oder ein offenes Spiel auswählen und beitreten.";
+                RefreshSessions();
+            }
+            catch (Exception)
+            {
+                if (lobbyService == service && isActive)
+                {
+                    await ReleaseConnectionAsync(false);
+                    StatusText.Text = "Der MQTT-Broker ist nicht erreichbar. Erneut verbinden oder später versuchen.";
+                }
+            }
+            finally
+            {
+                isBusy = false;
+                UpdateButtons();
+            }
+        }
+
+        private void HandleSessionsChanged()
         {
             Application.Current.Dispatcher.Invoke(() =>
             {
-                // Remove handler for settings
-                exchangeHandler!.OnSettings -= HandleSettings;
-                // Create game settings
-                GameSetting gameSetting = new(
-                    GameSetting.Mode.PlayerVsPlayer,
-                    size,
-                    null,
-                    hitBonus,
-                    restrictedArea,
-                    battleshipAmount,
-                    cruiserAmount,
-                    submarineAmount,
-                    destroyerAmount,
-                    carrierAmount: carrierAmount
-                );
-                // Enable Settings
-                ToggleButtonState(true);
-                // Navigate to Fleet Manager page
-                Navigation.NavigateTo(new FleetManagerPage(gameSetting, exchangeHandler!));
+                if (isActive)
+                    RefreshSessions();
             });
+        }
+
+        private void RefreshSessions()
+        {
+            string? selectedId = (SessionList.SelectedItem as OnlineSession)?.SessionId;
+            SessionList.ItemsSource = lobbyService?.Sessions;
+            SessionList.SelectedItem = lobbyService?.Sessions.FirstOrDefault(s => s.SessionId == selectedId);
+            EmptySessionsText.Visibility = SessionList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            UpdateButtons();
+        }
+
+        private void HandlePeerJoined()
+        {
+            // Install the exchange handler before the first authenticated CONNECT is delivered.
+            Application.Current.Dispatcher.Invoke(() =>
+            {
+                if (!isActive || lobbyService == null)
+                    return;
+                AttachExchangeHandler(new ExchangeHandler(lobbyService, Variables.Username, true));
+                StatusText.Text = "Mitspieler verbindet sich …";
+                UpdateButtons();
+            });
+        }
+
+        private void AttachExchangeHandler(ExchangeHandler handler)
+        {
+            exchangeHandler = handler;
+            handler.OnConnect += HandleConnect;
+            handler.OnConnectAck += HandleConnAck;
+            handler.OnSettings += HandleSettings;
+            handler.OnTimeout += HandleTimeout;
+            handler.OnDisconnect += HandleDisconnect;
+        }
+
+        private void DetachExchangeHandler()
+        {
+            if (exchangeHandler == null)
+                return;
+            exchangeHandler.OnConnect -= HandleConnect;
+            exchangeHandler.OnConnectAck -= HandleConnAck;
+            exchangeHandler.OnSettings -= HandleSettings;
+            exchangeHandler.OnTimeout -= HandleTimeout;
+            exchangeHandler.OnDisconnect -= HandleDisconnect;
         }
 
         private void HandleConnect()
         {
             Application.Current.Dispatcher.Invoke(() =>
             {
-                // Enable Buttons
-                ToggleButtonState(true);
-
-                // Remove handler for Connect
-                exchangeHandler!.OnConnect -= HandleConnect;
-
-                // Navigate to Game Settings page
-                Navigation.NavigateTo(new GameSettingsPage(exchangeHandler!));
+                if (!isActive || exchangeHandler == null)
+                    return;
+                var handler = exchangeHandler;
+                DetachExchangeHandler();
+                transportTransferred = true;
+                Navigation.NavigateTo(new GameSettingsPage(handler));
             });
         }
 
         private void HandleConnAck()
         {
-            // Remove handler for ConnAck
-            exchangeHandler!.OnConnectAck -= HandleConnAck;
-
-            // Add handler for Setting, Timeout and Disconnect
-            exchangeHandler!.OnSettings += HandleSettings;
-            exchangeHandler.OnTimeout += HandleTimeout;
-            exchangeHandler.OnDisconnect += HandleDisconnect;
-        }
-
-        private void HandleDisconnect()
-        {
             Application.Current.Dispatcher.Invoke(() =>
             {
-                // Close exchange handler
-                exchangeHandler?.Close();
-
-                // Enable buttons
-                ToggleButtonState(true);
-
-                // Show dialog to inform user
-                Dialog.Show(
-                    Dialog.DialogType.Info,
-                    Dialog.ButtonType.Ok,
-                    "Disconnected",
-                    "Der Gegner hat das Spiel verlassen"
-                );
+                StatusText.Text = "Verbunden. Der Host legt die Spieleinstellungen fest …";
+                UpdateButtons();
             });
         }
 
-        private void HandleTimeout()
+        private void HandleSettings(int size, bool hitBonus, bool restrictedArea,
+            int carrierAmount, int battleshipAmount, int cruiserAmount,
+            int submarineAmount, int destroyerAmount)
         {
             Application.Current.Dispatcher.Invoke(() =>
             {
-                // Close exchange handler
-                exchangeHandler?.Close();
-
-                // Enable buttons
-                ToggleButtonState(true);
-
-                // Show dialog to inform user
-                Dialog.Show(
-                    Dialog.DialogType.Info,
-                    Dialog.ButtonType.Ok,
-                    "Timeout",
-                    "Der Gegner antwortet nicht mehr."
-                );
+                if (!isActive || exchangeHandler == null)
+                    return;
+                GameSetting gameSetting = new(GameSetting.Mode.PlayerVsPlayer, size, null,
+                    hitBonus, restrictedArea, battleshipAmount, cruiserAmount,
+                    submarineAmount, destroyerAmount, carrierAmount: carrierAmount);
+                var handler = exchangeHandler;
+                DetachExchangeHandler();
+                transportTransferred = true;
+                Navigation.NavigateTo(new FleetManagerPage(gameSetting, handler));
             });
         }
 
-        private void ToggleButtonState(bool enable)
+        private void HandleBrokerDisconnect() => HandleConnectionFailure("Die Verbindung zum MQTT-Broker wurde unterbrochen.");
+        private void HandleDisconnect() => HandleConnectionFailure("Der Gegner hat das Spiel verlassen.");
+        private void HandleTimeout() => HandleConnectionFailure("Der Gegner antwortet nicht mehr.");
+
+        private void HandleConnectionFailure(string message)
         {
-            // Enable Connect and Private Game button
-            ConnectButton.IsEnabled = enable;
-            PrivateGameButton.IsEnabled = enable;
+            Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                if (!isActive || transportTransferred)
+                    return;
+                await ReleaseConnectionAsync(false);
+                StatusText.Text = message;
+                UpdateButtons();
+                Dialog.Show(Dialog.DialogType.Info, Dialog.ButtonType.Ok, "Verbindung beendet", message);
+            });
         }
 
-        private void OnlineModusClick(object sender, RoutedEventArgs e)
+        private void UpdateButtons()
         {
-            if (PublicRadioButton == null)
+            if (ConnectButton == null)
                 return;
+            bool online = PublicRadioButton.IsChecked == true;
+            bool paired = exchangeHandler != null || lobbyService?.IsPaired == true;
+            bool hosting = lobbyService?.IsHosting == true;
+            ConnectButton.Content = online ? (lobbyService == null ? "Erneut verbinden" : "Beitreten") : "Verbinden";
+            ConnectButton.IsEnabled = !isBusy && !paired && (!online || lobbyService == null || (!hosting && SessionList.SelectedItem != null));
+            PrivateGameButton.Content = online ? (hosting ? "Session beenden" : "Session starten") : "Spiel erstellen";
+            PrivateGameButton.IsEnabled = !isBusy && !paired && (!online || lobbyService != null);
+            SessionList.IsEnabled = !isBusy && !paired && !hosting;
+            PublicRadioButton.IsEnabled = !isBusy && !paired && !hosting;
+            PrivateRadioButton.IsEnabled = !isBusy && !paired && !hosting;
+        }
 
-            if (PublicRadioButton.IsChecked == true)
-            {
-                PublicSettings.Visibility = Visibility.Visible;
-                PrivateSettings.Visibility = Visibility.Hidden;
-            }
+        private async void OnlineModusClick(object sender, RoutedEventArgs e)
+        {
+            if (PublicSettings == null)
+                return;
+            bool online = PublicRadioButton.IsChecked == true;
+            PublicSettings.Visibility = online ? Visibility.Visible : Visibility.Collapsed;
+            PrivateSettings.Visibility = online ? Visibility.Collapsed : Visibility.Visible;
+            await ReleaseConnectionAsync(false);
+            if (online && isActive)
+                await StartLobbyAsync();
             else
-            {
-                PublicSettings.Visibility = Visibility.Hidden;
-                PrivateSettings.Visibility = Visibility.Visible;
-            }
+                StatusText.Text = "Lokales Spiel über IP-Adresse und Port.";
+            UpdateButtons();
         }
 
-        private bool IsGameIdValid(string input, out string gameId)
+        private bool TryGetLocalEndpoint(out IPAddress? address, out int port)
         {
-            Match match = Regex.Match(input, @"^[a-zA-Z0-9_-]{1,16}$");
-
-            if (!match.Success)
-                Dialog.Show(
-                    Dialog.DialogType.Error,
-                    Dialog.ButtonType.Ok,
-                    "Ungültige Spiel-ID",
-                    "Die angegebene Spiel-ID ist ungültig!\nEs sind folgenden Zweichen erlaubt: ^[a-zA-Z0-9_-]{1,16}$"
-                );
-
-            gameId = input;
-
-            return match.Success;
-        }
-
-        private bool IsPasswordValid(string input, out string password)
-        {
-            Match match = Regex.Match(input, @"^[a-zA-Z0-9]{16}$");
-
-            if (!match.Success)
-                Dialog.Show(
-                    Dialog.DialogType.Error,
-                    Dialog.ButtonType.Ok,
-                    "Ungültiges Passwort",
-                    "Das angegebene Passwort muss exakt 16 Zeichen enthalten!\nEs sind folgenden Zweichen erlaubt: ^[a-zA-Z0-9]{16,16}$"
-                );
-
-            password = input;
-
-            return match.Success;
-        }
-
-        private bool IsIpAddressValid(string input, out IPAddress? ipAddress)
-        {
-            Match match = Regex.Match(input, @"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b");
-
-            if (!match.Success)
-                Dialog.Show(
-                    Dialog.DialogType.Error,
-                    Dialog.ButtonType.Ok,
-                    "Ungültige IP Adresse",
-                    "Die angegebene IP Adresse ist ungültig!\nEs sind folgenden Zweichen erlaubt: \\b\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\b"
-                );
-
-            ipAddress = match.Success ? IPAddress.Parse(input) : null;
-
-            return match.Success;
-        }
-
-        private bool IsPortValid(string input, out int port)
-        {
-            bool Success = int.TryParse(input, out port) && port >= 1024 && port <= 65535;
-
-            if (!Success)
-                Dialog.Show(
-                    Dialog.DialogType.Error,
-                    Dialog.ButtonType.Ok,
-                    "Ungültiger Port",
-                    "Der angegebene Port muss zwischen 1024 und 65535 liegen!"
-                );
-
-            return Success;
+            bool validAddress = IPAddress.TryParse(IPAddressInput.Text, out address);
+            bool validPort = int.TryParse(PortInput.Text, out port) && port >= 1024 && port <= 65535;
+            if (!validAddress || !validPort)
+                Dialog.Show(Dialog.DialogType.Error, Dialog.ButtonType.Ok, "Ungültige Verbindung",
+                    "Bitte eine gültige IP-Adresse und einen Port zwischen 1024 und 65535 eingeben.");
+            return validAddress && validPort;
         }
 
         private async void ConnectButtonClick(object sender, RoutedEventArgs e)
         {
-            // Create Exchange Handler object, add Connect handler and connect
-            if (PublicRadioButton.IsChecked == true)
+            if (PublicRadioButton.IsChecked == true && lobbyService == null)
             {
-                if (!IsGameIdValid(GameId.Text, out string gameId))
-                    return;
-
-                if (!IsPasswordValid(Password.Text, out string password))
-                    return;
-
-                exchangeHandler = new ExchangeHandler(gameId, password, Variables.Username, false);
-            }
-            else
-            {
-                if (!IsIpAddressValid(IPAddressInput.Text, out IPAddress? ipAddress))
-                    return;
-
-                if (!IsPortValid(PortInput.Text, out int port))
-                    return;
-
-                exchangeHandler = new ExchangeHandler(ipAddress!, port, Variables.Username, false);
+                await StartLobbyAsync();
+                return;
             }
 
-            // Disable buttons
-            ToggleButtonState(false);
-
-            // Add ConnAck handler and connect
-            exchangeHandler.OnConnectAck += HandleConnAck;
-            await exchangeHandler.Connect();
+            isBusy = true;
+            operationCancellation = new CancellationTokenSource();
+            UpdateButtons();
+            try
+            {
+                if (PublicRadioButton.IsChecked == true)
+                {
+                    if (SessionList.SelectedItem is not OnlineSession session || lobbyService == null)
+                        return;
+                    var service = lobbyService;
+                    StatusText.Text = $"Beitritt zu {session.HostName} …";
+                    await service.JoinAsync(session, operationCancellation.Token);
+                    if (!isActive || lobbyService != service)
+                        return;
+                    AttachExchangeHandler(new ExchangeHandler(service, Variables.Username, false));
+                }
+                else
+                {
+                    if (!TryGetLocalEndpoint(out var address, out int port))
+                        return;
+                    AttachExchangeHandler(new ExchangeHandler(address!, port, Variables.Username, false));
+                }
+                StatusText.Text = "Verbindung zum Host wird hergestellt …";
+                await exchangeHandler!.Connect();
+            }
+            catch (OperationCanceledException)
+            {
+                if (isActive)
+                    StatusText.Text = "Beitritt abgebrochen.";
+            }
+            catch (Exception)
+            {
+                if (isActive)
+                {
+                    await ReleaseConnectionAsync(false);
+                    StatusText.Text = "Beitritt fehlgeschlagen. Die Session ist eventuell bereits belegt oder nicht mehr erreichbar.";
+                    if (PublicRadioButton.IsChecked == true)
+                        await StartLobbyAsync();
+                    Dialog.Show(Dialog.DialogType.Info, Dialog.ButtonType.Ok, "Beitritt fehlgeschlagen",
+                        "Die Session ist eventuell bereits belegt oder nicht mehr erreichbar. Bitte erneut auswählen.");
+                }
+            }
+            finally
+            {
+                operationCancellation?.Dispose();
+                operationCancellation = null;
+                isBusy = false;
+                UpdateButtons();
+            }
         }
 
         private async void PrivateGameButton_Click(object sender, RoutedEventArgs e)
         {
-            // Create Exchange Handler object, add Connect handler and connect
-            if (PublicRadioButton.IsChecked == true)
+            isBusy = true;
+            UpdateButtons();
+            try
             {
-                if (!IsGameIdValid(GameId.Text, out string gameId))
-                    return;
-
-                if (!IsPasswordValid(Password.Text, out string password))
-                    return;
-
-                exchangeHandler = new ExchangeHandler(gameId, password, Variables.Username, true);
+                if (PublicRadioButton.IsChecked == true)
+                {
+                    if (lobbyService == null)
+                        return;
+                    if (lobbyService.IsHosting)
+                    {
+                        await lobbyService.StopHostingAsync();
+                        StatusText.Text = "Session beendet. Du kannst erneut hosten oder einem Spiel beitreten.";
+                    }
+                    else
+                    {
+                        await lobbyService.HostAsync();
+                        StatusText.Text = "Deine Session ist sichtbar. Warte auf einen Mitspieler …";
+                    }
+                }
+                else
+                {
+                    if (!TryGetLocalEndpoint(out var address, out int port))
+                        return;
+                    AttachExchangeHandler(new ExchangeHandler(address!, port, Variables.Username, true));
+                    StatusText.Text = "Warte auf einen lokalen Mitspieler …";
+                    await exchangeHandler.Connect();
+                }
             }
-            else
+            catch (Exception)
             {
-                if (!IsIpAddressValid(IPAddressInput.Text, out IPAddress? ipAddress))
-                    return;
-
-                if (!IsPortValid(PortInput.Text, out int port))
-                    return;
-
-                exchangeHandler = new ExchangeHandler(ipAddress!, port, Variables.Username, true);
+                await ReleaseConnectionAsync(false);
+                StatusText.Text = "Die Session konnte nicht gestartet werden. Bitte erneut verbinden.";
             }
+            finally
+            {
+                isBusy = false;
+                UpdateButtons();
+            }
+        }
 
-            // Disable buttons
-            ToggleButtonState(false);
+        private void SessionList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateButtons();
 
-            // Add ConnAck handler and connect
-            exchangeHandler.OnConnect += HandleConnect;
-            await exchangeHandler.Connect();
+        private async Task ReleaseConnectionAsync(bool transfer)
+        {
+            var handler = exchangeHandler;
+            var service = lobbyService;
+            DetachExchangeHandler();
+            exchangeHandler = null;
+            lobbyService = null;
+            if (service != null)
+            {
+                service.SessionsChanged -= HandleSessionsChanged;
+                service.PeerJoined -= HandlePeerJoined;
+                service.ConnectionLost -= HandleBrokerDisconnect;
+            }
+            if (!transfer)
+            {
+                try
+                {
+                    if (handler != null)
+                        await handler.Close();
+                    else if (service != null)
+                        await service.Disconnect();
+                }
+                catch (Exception)
+                {
+                    // The page can still be left when the broker is unavailable.
+                }
+            }
+            SessionList.ItemsSource = null;
         }
 
         private async void BackButton_Click(object sender, RoutedEventArgs e)
         {
-            // Send Disconnect and dispose object
+            operationCancellation?.Cancel();
             if (exchangeHandler != null)
             {
-                await exchangeHandler.SendDisconnect();
-                await exchangeHandler.Close();
+                try { await exchangeHandler.SendDisconnect(); }
+                catch (Exception) { }
             }
-
-            // Enable buttons
-            ToggleButtonState(true);
-
-            // Navigate back to previous page
+            await ReleaseConnectionAsync(false);
             Navigation.NavigateBack();
         }
     }

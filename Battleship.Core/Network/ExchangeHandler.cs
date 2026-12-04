@@ -82,6 +82,17 @@ namespace Battleship.Core.Network
         private DateTime lastPingReceived;
 
         private bool isReady = false;
+        private int connectionEstablished;
+        private int closed;
+
+        public ExchangeHandler(MqttLobbyService lobbyService, string playerUsername, bool isHost)
+        {
+            service = lobbyService;
+            lobbyService.OnDataReceived += OnDataReceived;
+            lobbyService.ConnectionLost += HandleDisconnect;
+            this.playerUsername = playerUsername;
+            IsHost = isHost;
+        }
 
         public ExchangeHandler(string gameId, string password, string playerUsername, bool isHost)
         {
@@ -133,11 +144,12 @@ namespace Battleship.Core.Network
         /// <param name="data">The actual data</param>
         private async void OnDataReceived(PacketCategory category, string data)
         {
-            Debug.WriteLine($"Received message for category {category}: {data}");
+            if (Volatile.Read(ref closed) != 0)
+                return;
+
             try
             {
                 string[] values = data.Split(',');
-                Debug.WriteLine($"Values: {string.Join(", ", values)}");
 
                 if (category == PacketCategory.PING)
                 {
@@ -145,7 +157,10 @@ namespace Battleship.Core.Network
                 }
                 else if (category == PacketCategory.CONNECT)
                 {
-                    string enemyUsername = values[0];
+                    // Bind the opponent once; duplicate connect packets must not restart the game.
+                    if (!IsHost || Interlocked.CompareExchange(ref connectionEstablished, 1, 0) != 0)
+                        return;
+                    string enemyUsername = data;
                     this.opponentUsername = enemyUsername;
                     OnConnect?.Invoke();
                     SendConnAck(playerUsername);
@@ -153,7 +168,9 @@ namespace Battleship.Core.Network
                 }
                 else if (category == PacketCategory.CONNACK)
                 {
-                    string enemyUsername = values[0];
+                    if (IsHost || Interlocked.CompareExchange(ref connectionEstablished, 1, 0) != 0)
+                        return;
+                    string enemyUsername = data;
                     this.opponentUsername = enemyUsername;
                     OnConnectAck?.Invoke();
                     await StartPinger();
@@ -267,9 +284,7 @@ namespace Battleship.Core.Network
                     Debug.WriteLine("Ping task started");
                     try
                     {
-                        // Get the current datetime
-                        DateTime now = DateTime.Now;
-                        while (true)
+                        while (!token.IsCancellationRequested)
                         {
                             // Check if the last received ping from opponent is older the 60 seconds
                             if (DateTime.Now - lastPingReceived > TimeSpan.FromSeconds(60))
@@ -288,9 +303,12 @@ namespace Battleship.Core.Network
                                 // Update last sent ping
                                 lastPingSend = DateTime.Now;
                             }
-                            // To reduce performance load a delay of 10 seconds is implemented
-                            await Task.Delay(100);
+                            // Poll without blocking cancellation when the game closes.
+                            await Task.Delay(100, token);
                         }
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
                     }
                     catch (Exception e)
                     {
@@ -475,8 +493,15 @@ namespace Battleship.Core.Network
         /// <returns>Task</returns>
         public async Task Close()
         {
-            await service.Disconnect();
+            if (Interlocked.Exchange(ref closed, 1) != 0)
+                return;
+
             cts?.Cancel();
+            if (service is MqttLobbyService lobbyService)
+            {
+                lobbyService.OnDataReceived -= OnDataReceived;
+                lobbyService.ConnectionLost -= HandleDisconnect;
+            }
             OnTimeout = null;
             OnConnect = null;
             OnConnectAck = null;
@@ -491,6 +516,7 @@ namespace Battleship.Core.Network
             OnMessage = null;
             OnMessageAck = null;
             OnDisconnect = null;
+            await service.Disconnect();
         }
     }
 }
