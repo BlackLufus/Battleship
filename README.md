@@ -2,6 +2,30 @@
 
 A WPF Battleship game targeting .NET 8. Build the solution on Windows with the .NET SDK installed.
 
+## Verifying an online opponent
+
+Online MQTT games use an ephemeral P-256 Elliptic-Curve Diffie-Hellman exchange
+(ECDHE). HKDF-SHA256 binds the keys to the protocol version, session, join request,
+both client identities and both public keys. Separate AES-256-GCM keys protect
+each traffic direction; authenticated sequence numbers reject replayed messages.
+Both clients prove possession of the session secret before exchanging game data.
+
+When joining a game, both players see a security code containing eight groups of
+eight hexadecimal characters. Compare the **entire code** by phone or in person,
+using a channel independent of the MQTT broker and this game. Choose **Yes** on
+both devices only when the codes match. A mismatch, refusal, cancellation or
+timeout prevents game traffic. The code is displayed locally and is not sent to
+the broker by the handshake.
+
+Diffie-Hellman alone does not authenticate the other player. Protection against
+an active man-in-the-middle depends on correctly comparing and confirming the
+code over that independent channel. The broker still sees discovery information
+and traffic metadata and can interrupt availability.
+
+Both players need this protocol version (`battelship/lobby/v3`); older online
+clients do not interoperate. The local TCP mode and legacy password-based
+`MQTTService` are separate transports and do not use this exchange.
+
 ## MQTT packages from GitHub
 
 `Battleship.Core` uses `Mqtt.Client` version `1.0.0`, which also depends on `Mqtt.Core` version `1.0.0`. Both packages are built from [BlackLufus/mqtt](https://github.com/BlackLufus/mqtt) and published to GitHub Packages by its package workflow. The initial workflow publication must complete before a normal restore can download these versions.

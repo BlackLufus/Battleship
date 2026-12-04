@@ -80,6 +80,7 @@ namespace Battleship.Core.Tests
             await host.Service.HostAsync();
             await Eventually(() => observer.Service.Sessions.Count == 1);
             string originalSession = observer.Service.Sessions[0].SessionId;
+            string originalPublicKey = observer.Service.Sessions[0].PublicKey;
 
             await host.Service.StopHostingAsync();
             await Eventually(() => observer.Service.Sessions.Count == 0);
@@ -88,6 +89,7 @@ namespace Battleship.Core.Tests
             await host.Service.HostAsync();
             await Eventually(() => observer.Service.Sessions.Count == 1);
             Assert.NotEqual(originalSession, observer.Service.Sessions[0].SessionId);
+            Assert.NotEqual(originalPublicKey, observer.Service.Sessions[0].PublicKey);
 
             await host.Service.Disconnect();
             await Eventually(() => observer.Service.Sessions.Count == 0);
@@ -132,16 +134,24 @@ namespace Battleship.Core.Tests
         public async Task AnUnfinishedJoinReleasesTheHostForAnotherPlayer()
         {
             await using var group = new LobbyGroup();
+            var verificationStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var verification = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var host = group.Create("Host");
-            var abandoned = group.Create("Abandoned");
+            var abandoned = group.Create("Abandoned", (code, cancellationToken) =>
+            {
+                verificationStarted.TrySetResult(true);
+                return verification.Task.WaitAsync(cancellationToken);
+            });
             var next = group.Create("Next");
             await Connect(host, abandoned, next);
             await host.Service.HostAsync();
             await Eventually(() => abandoned.Service.Sessions.Count == 1 && next.Service.Sessions.Count == 1);
 
-            await abandoned.Service.JoinAsync(abandoned.Service.Sessions[0]);
+            Task abandonedJoin = abandoned.Service.JoinAsync(abandoned.Service.Sessions[0]);
+            await verificationStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
             await Eventually(() => next.Service.Sessions.Count == 0);
             Assert.False(host.Service.IsPaired);
+            Assert.NotNull(await Record.ExceptionAsync(() => abandonedJoin));
             await Eventually(() => next.Service.Sessions.Count == 1);
 
             await next.Service.JoinAsync(next.Service.Sessions[0]);
@@ -176,7 +186,7 @@ namespace Battleship.Core.Tests
             await Connect(host, guest);
             await host.Service.HostAsync();
             await Eventually(() => guest.Service.Sessions.Count == 1);
-            group.Broker.Inject("battelship/lobby/v2/discovery", "{invalid json");
+            group.Broker.Inject("battelship/lobby/v3/discovery", "{invalid json");
             foreach (string topic in host.Connection.Subscriptions.Where(topic => !topic.Contains('#') && !topic.Contains('+')))
                 group.Broker.Inject(topic, "null");
             await guest.Service.JoinAsync(guest.Service.Sessions[0]);
@@ -307,6 +317,273 @@ namespace Battleship.Core.Tests
             }
         }
 
+        [Fact]
+        public async Task BothPlayersMustConfirmTheSameSecurityCodeBeforeGameTrafficIsAllowed()
+        {
+            await using var group = new LobbyGroup();
+            var hostCode = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var guestCode = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hostVerified = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var guestVerified = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var host = group.Create("Host", (code, cancellationToken) =>
+            {
+                hostCode.TrySetResult(code);
+                return hostVerified.Task.WaitAsync(cancellationToken);
+            }, joinTimeout: TimeSpan.FromSeconds(4));
+            var guest = group.Create("Guest", (code, cancellationToken) =>
+            {
+                guestCode.TrySetResult(code);
+                return guestVerified.Task.WaitAsync(cancellationToken);
+            }, joinTimeout: TimeSpan.FromSeconds(4));
+            await Connect(host, guest);
+            await host.Service.HostAsync();
+            await Eventually(() => guest.Service.Sessions.Count == 1);
+
+            Task join = guest.Service.JoinAsync(guest.Service.Sessions[0]);
+            string[] codes = await Task.WhenAll(hostCode.Task, guestCode.Task).WaitAsync(TimeSpan.FromSeconds(4));
+
+            Assert.Equal(codes[0], codes[1]);
+            Assert.Matches("^[0-9A-F]{8}(?:[ -][0-9A-F]{8}){7}$", codes[0]);
+            Assert.False(join.IsCompleted);
+            Assert.False(host.Service.IsPaired);
+            Assert.False(guest.Service.IsPaired);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => host.Service.Send(PacketCategory.MESSAGE, "too early"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => guest.Service.Send(PacketCategory.CONNECT, "too early"));
+
+            hostVerified.SetResult(true);
+            await Eventually(() => host.Connection.Published.Any(message => MessageType(message) == "verified"));
+            Assert.False(join.IsCompleted);
+            Assert.False(host.Service.IsPaired);
+            Assert.False(guest.Service.IsPaired);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => host.Service.Send(PacketCategory.MESSAGE, "still too early"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => guest.Service.Send(PacketCategory.CONNECT, "still too early"));
+
+            guestVerified.SetResult(true);
+            await join.WaitAsync(TimeSpan.FromSeconds(4));
+            await guest.Service.Send(PacketCategory.CONNECT, "Guest");
+            await Eventually(() => host.Service.IsPaired && guest.Service.IsPaired);
+            Assert.DoesNotContain(host.Connection.Published.Concat(guest.Connection.Published),
+                message => message.Payload.Contains(codes[0], StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public async Task HostAcceptsTheVerifiedGuestBeforeItsVerificationPublishIsAcknowledged()
+        {
+            await using var group = new LobbyGroup();
+            var verificationPublished = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publishAcknowledged = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var host = group.Create("Host", (_, _) => Task.FromResult(true),
+                joinTimeout: TimeSpan.FromSeconds(10), operationTimeout: TimeSpan.FromSeconds(20));
+            var guest = group.Create("Guest", (_, _) => Task.FromResult(true), joinTimeout: TimeSpan.FromSeconds(10));
+            host.Connection.AfterPublish = message =>
+            {
+                if (MessageType(message) != "verified")
+                    return Task.CompletedTask;
+                verificationPublished.TrySetResult(true);
+                return publishAcknowledged.Task;
+            };
+            int joined = 0;
+            string? connectMessage = null;
+            string? reply = null;
+            host.Service.PeerJoined += () => Interlocked.Increment(ref joined);
+            host.Service.OnDataReceived += (category, data) =>
+            {
+                if (category == PacketCategory.CONNECT)
+                    connectMessage = data;
+            };
+            guest.Service.OnDataReceived += (category, data) =>
+            {
+                if (category == PacketCategory.MESSAGE)
+                    reply = data;
+            };
+
+            try
+            {
+                await Connect(host, guest);
+                await host.Service.HostAsync();
+                await Eventually(() => guest.Service.Sessions.Count == 1);
+                Task join = guest.Service.JoinAsync(guest.Service.Sessions[0]);
+                await verificationPublished.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                await join.WaitAsync(TimeSpan.FromSeconds(4));
+
+                await guest.Service.Send(PacketCategory.CONNECT, "Guest");
+                await Eventually(() => host.Service.IsPaired && Volatile.Read(ref joined) == 1 && connectMessage == "Guest");
+                await host.Service.Send(PacketCategory.MESSAGE, "reply before verification PUBACK");
+                await Eventually(() => reply != null);
+
+                Assert.Equal("reply before verification PUBACK", reply);
+                Assert.False(publishAcknowledged.Task.IsCompleted);
+            }
+            finally
+            {
+                publishAcknowledged.TrySetResult(true);
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task RejectingTheSecurityCodePreventsPairingAndAllowsANewAttempt(bool hostRejects)
+        {
+            await using var group = new LobbyGroup();
+            int attempts = 0;
+            Task<bool> Verify(string code, CancellationToken cancellationToken) =>
+                Task.FromResult(Interlocked.Increment(ref attempts) > 1);
+            var host = hostRejects ? group.Create("Host", Verify) : group.Create("Host");
+            var guest = hostRejects ? group.Create("Guest") : group.Create("Guest", Verify);
+            await Connect(host, guest);
+            await host.Service.HostAsync();
+            await Eventually(() => guest.Service.Sessions.Count == 1);
+
+            Exception? error = await Record.ExceptionAsync(() => guest.Service.JoinAsync(guest.Service.Sessions[0]));
+
+            Assert.NotNull(error);
+            Assert.False(host.Service.IsPaired);
+            Assert.False(guest.Service.IsPaired);
+            Assert.DoesNotContain(host.Connection.Published.Concat(guest.Connection.Published), message => message.Topic.Contains("/games/"));
+            await Eventually(() => guest.Service.Sessions.Count == 1);
+            await guest.Service.JoinAsync(guest.Service.Sessions[0]);
+            await guest.Service.Send(PacketCategory.CONNECT, "Guest");
+            await Eventually(() => host.Service.IsPaired && guest.Service.IsPaired);
+            Assert.Equal(2, attempts);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ClosingTheHostCancelsBothSecurityPromptsAndAbortsTheJoin(bool disconnect)
+        {
+            await using var group = new LobbyGroup();
+            var hostPromptStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var guestPromptStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var hostPromptCancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var guestPromptCancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var verification = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            async Task<bool> WaitForVerification(TaskCompletionSource<bool> started, TaskCompletionSource<bool> cancelled,
+                CancellationToken cancellationToken)
+            {
+                started.TrySetResult(true);
+                try
+                {
+                    return await verification.Task.WaitAsync(cancellationToken);
+                }
+                finally
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                        cancelled.TrySetResult(true);
+                }
+            }
+            var host = group.Create("Host", (_, cancellationToken) =>
+                WaitForVerification(hostPromptStarted, hostPromptCancelled, cancellationToken), joinTimeout: TimeSpan.FromSeconds(10));
+            var guest = group.Create("Guest", (_, cancellationToken) =>
+                WaitForVerification(guestPromptStarted, guestPromptCancelled, cancellationToken), joinTimeout: TimeSpan.FromSeconds(10));
+            await Connect(host, guest);
+            await host.Service.HostAsync();
+            await Eventually(() => guest.Service.Sessions.Count == 1);
+            Task join = guest.Service.JoinAsync(guest.Service.Sessions[0]);
+            await Task.WhenAll(hostPromptStarted.Task, guestPromptStarted.Task).WaitAsync(TimeSpan.FromSeconds(4));
+
+            if (disconnect)
+                await host.Service.Disconnect();
+            else
+                await host.Service.StopHostingAsync();
+
+            Exception? error = await Record.ExceptionAsync(() => join).WaitAsync(TimeSpan.FromSeconds(4));
+            await Task.WhenAll(hostPromptCancelled.Task, guestPromptCancelled.Task).WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.NotNull(error);
+            Assert.False(host.Service.IsPaired);
+            Assert.False(guest.Service.IsPaired);
+            Assert.DoesNotContain(host.Connection.Published.Concat(guest.Connection.Published), message => message.Topic.Contains("/games/"));
+        }
+
+        [Fact]
+        public async Task CancellingDuringSecurityVerificationDoesNotPairEitherPlayer()
+        {
+            await using var group = new LobbyGroup();
+            var verificationStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var verification = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var host = group.Create("Host");
+            var guest = group.Create("Guest", (code, cancellationToken) =>
+            {
+                verificationStarted.TrySetResult(true);
+                return verification.Task.WaitAsync(cancellationToken);
+            });
+            await Connect(host, guest);
+            await host.Service.HostAsync();
+            await Eventually(() => guest.Service.Sessions.Count == 1);
+            using var cancellation = new CancellationTokenSource();
+            Task join = guest.Service.JoinAsync(guest.Service.Sessions[0], cancellation.Token);
+            await verificationStarted.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+            cancellation.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => join);
+            await Eventually(() => !host.Service.IsPaired && !guest.Service.IsPaired);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => guest.Service.Send(PacketCategory.CONNECT, "cancelled"));
+            Assert.DoesNotContain(host.Connection.Published.Concat(guest.Connection.Published), message => message.Topic.Contains("/games/"));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task MissingSecurityVerifierFailsClosed(bool hostHasNoVerifier)
+        {
+            await using var group = new LobbyGroup();
+            var host = hostHasNoVerifier ? group.Create("Host", null) : group.Create("Host");
+            var guest = hostHasNoVerifier ? group.Create("Guest") : group.Create("Guest", null);
+            await Connect(host, guest);
+
+            if (hostHasNoVerifier)
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => host.Service.HostAsync());
+                Assert.Empty(guest.Service.Sessions);
+            }
+            else
+            {
+                await host.Service.HostAsync();
+                await Eventually(() => guest.Service.Sessions.Count == 1);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => guest.Service.JoinAsync(guest.Service.Sessions[0]));
+            }
+
+            Assert.False(host.Service.IsPaired);
+            Assert.False(guest.Service.IsPaired);
+            Assert.DoesNotContain(host.Connection.Published.Concat(guest.Connection.Published), message => message.Topic.Contains("/games/"));
+        }
+
+        [Theory]
+        [InlineData("accept", "Proof")]
+        [InlineData("accept", "PublicKey")]
+        [InlineData("join", "PublicKey")]
+        public async Task TamperedHandshakeMessagesCannotPairClients(string messageType, string field)
+        {
+            await using var group = new LobbyGroup();
+            int intercepted = 0;
+            group.Broker.Transform = message =>
+            {
+                if (MessageType(message) != messageType)
+                    return message;
+                JsonNode payload = JsonNode.Parse(message.Payload)!;
+                payload[field] = field == "Proof" ? Convert.ToBase64String(new byte[32]) : "invalid public key";
+                Interlocked.Increment(ref intercepted);
+                return message with { Payload = payload.ToJsonString() };
+            };
+            var host = group.Create("Host");
+            var guest = group.Create("Guest");
+            await Connect(host, guest);
+            await host.Service.HostAsync();
+            await Eventually(() => guest.Service.Sessions.Count == 1);
+
+            Exception? error = await Record.ExceptionAsync(() => guest.Service.JoinAsync(guest.Service.Sessions[0]));
+
+            Assert.NotNull(error);
+            Assert.True(Volatile.Read(ref intercepted) > 0);
+            Assert.False(host.Service.IsPaired);
+            Assert.False(guest.Service.IsPaired);
+            Assert.DoesNotContain(host.Connection.Published.Concat(guest.Connection.Published), message => message.Topic.Contains("/games/"));
+        }
+
+        private static string? MessageType(PublishedMessage message) => JsonNode.Parse(message.Payload)?["Type"]?.GetValue<string>();
+
         private static async Task Connect(params LobbyClient[] clients)
         {
             foreach (LobbyClient client in clients)
@@ -327,7 +604,10 @@ namespace Battleship.Core.Tests
             private readonly List<LobbyClient> clients = [];
             public FakeBroker Broker { get; } = new();
 
-            public LobbyClient Create(string name)
+            public LobbyClient Create(string name) => Create(name, (_, _) => Task.FromResult(true));
+
+            public LobbyClient Create(string name, Func<string, CancellationToken, Task<bool>>? verifySecurityCode,
+                TimeSpan? joinTimeout = null, TimeSpan? operationTimeout = null)
             {
                 FakeConnection connection = Broker.CreateConnection();
                 var service = new MqttLobbyService(
@@ -335,8 +615,9 @@ namespace Battleship.Core.Tests
                     connection,
                     heartbeatInterval: TimeSpan.FromMilliseconds(40),
                     sessionLease: TimeSpan.FromMilliseconds(250),
-                    operationTimeout: TimeSpan.FromSeconds(1),
-                    joinTimeout: TimeSpan.FromMilliseconds(450));
+                    operationTimeout: operationTimeout ?? TimeSpan.FromSeconds(1),
+                    joinTimeout: joinTimeout ?? TimeSpan.FromMilliseconds(450),
+                    verifySecurityCode: verifySecurityCode);
                 var client = new LobbyClient(service, connection);
                 clients.Add(client);
                 return client;
@@ -358,14 +639,18 @@ namespace Battleship.Core.Tests
             private readonly List<FakeConnection> connections = [];
             private readonly Channel<PublishedMessage> messages = Channel.CreateUnbounded<PublishedMessage>();
             private readonly Task delivery;
+            public Func<PublishedMessage, PublishedMessage?>? Transform { get; set; }
 
             public FakeBroker()
             {
                 delivery = Task.Run(async () =>
                 {
                     // Queue delivery to preserve MQTT ordering without reentrant publish callbacks.
-                    await foreach (PublishedMessage message in messages.Reader.ReadAllAsync())
+                    await foreach (PublishedMessage queued in messages.Reader.ReadAllAsync())
                     {
+                        PublishedMessage? message = Transform == null ? queued : Transform(queued);
+                        if (message == null)
+                            continue;
                         FakeConnection[] recipients;
                         lock (gate)
                             recipients = connections.Where(connection => connection.IsSubscribed(message.Topic)).ToArray();
@@ -424,6 +709,7 @@ namespace Battleship.Core.Tests
             public string? ClientId { get; set; }
             public bool IsConnected { get; set; }
             public bool DropPublishedMessages { get; set; }
+            public Func<PublishedMessage, Task>? AfterPublish { get; set; }
             public ConcurrentQueue<PublishedMessage> Published { get; } = new();
             public string[] Subscriptions => subscriptions.Keys.ToArray();
 
@@ -443,10 +729,11 @@ namespace Battleship.Core.Tests
             public Task PublishAsync(string topic, string payload)
             {
                 Assert.True(IsConnected);
-                Published.Enqueue(new PublishedMessage(topic, payload));
+                var message = new PublishedMessage(topic, payload);
+                Published.Enqueue(message);
                 if (!DropPublishedMessages)
                     broker.Inject(topic, payload);
-                return Task.CompletedTask;
+                return AfterPublish?.Invoke(message) ?? Task.CompletedTask;
             }
 
             public Task DisconnectAsync()

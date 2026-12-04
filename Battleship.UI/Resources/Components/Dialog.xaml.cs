@@ -57,6 +57,7 @@ namespace Battleship.UI.Resources.Components
         }
 
         private readonly Action<Result>? callback;
+        private bool closed;
 
         public Dialog(Action<Result>? callback)
         {
@@ -105,13 +106,22 @@ namespace Battleship.UI.Resources.Components
             button.Visibility = Visibility.Visible;
             button.Click += (sender, e) =>
             {
-                DialogContainer!.Visibility = Visibility.Hidden;
-                DialogGrid!.Children.Clear();
-                callback?.Invoke(result);
+                Close(result);
             };
         }
 
-        public static void Show(
+        public void Close(Result result = Result.Cancel)
+        {
+            if (closed)
+                return;
+            closed = true;
+            DialogGrid?.Children.Remove(this);
+            if (DialogGrid?.Children.Count == 0 && DialogContainer != null)
+                DialogContainer.Visibility = Visibility.Hidden;
+            callback?.Invoke(result);
+        }
+
+        public static Dialog Show(
             DialogType type,
             ButtonType buttons,
             string header,
@@ -150,6 +160,7 @@ namespace Battleship.UI.Resources.Components
             dialog.Text = text;
             DialogContainer!.Visibility = Visibility.Visible;
             DialogGrid!.Children.Add(dialog);
+            return dialog;
         }
     }
 }

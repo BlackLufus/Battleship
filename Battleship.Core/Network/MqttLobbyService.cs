@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Battleship.Core.Security;
 
 namespace Battleship.Core.Network
 {
@@ -9,7 +10,7 @@ namespace Battleship.Core.Network
     /// </summary>
     public sealed class MqttLobbyService : ITransportService
     {
-        private const string Root = "battelship/lobby/v2";
+        private const string Root = "battelship/lobby/v3";
         private const string DiscoveryTopic = Root + "/discovery";
         private const int MaximumPayloadLength = 65536;
         private readonly object sync = new();
@@ -22,6 +23,7 @@ namespace Battleship.Core.Network
         private readonly TimeSpan sessionLease;
         private readonly TimeSpan operationTimeout;
         private readonly TimeSpan joinTimeout;
+        private readonly Func<string, CancellationToken, Task<bool>>? verifySecurityCode;
         private readonly Dictionary<string, OnlineSession> sessions = new();
         private CancellationTokenSource? heartbeatCancellation;
         private bool connected;
@@ -32,8 +34,17 @@ namespace Battleship.Core.Network
         private string? peerClientId;
         private string? reservedRequestId;
         private DateTime reservedUntilUtc;
-        private ECDiffieHellman? agreement;
-        private byte[]? gameKey;
+        private DiffieHellmanKeyExchange? agreement;
+        private SessionSecrets? secrets;
+        private string? ownPublicKey;
+        private string? peerPublicKey;
+        private string? handshakeRequestId;
+        private bool isSessionHost;
+        private bool verificationStarted;
+        private bool locallyVerified;
+        private bool verificationPublished;
+        private bool remotelyVerified;
+        private CancellationTokenSource? verificationCancellation;
         private long sentSequence;
         private long receivedSequence;
         private TaskCompletionSource<bool>? pendingJoin;
@@ -44,6 +55,7 @@ namespace Battleship.Core.Network
         public event Action? PeerJoined;
         public event Action<PacketCategory, string>? OnDataReceived;
         public event Action? ConnectionLost;
+        public event Action? SecurityVerificationFailed;
 
         public IReadOnlyList<OnlineSession> Sessions
         {
@@ -53,7 +65,8 @@ namespace Battleship.Core.Network
         public bool IsHosting { get { lock (sync) return hosting; } }
         public bool IsPaired { get { lock (sync) return paired; } }
 
-        public MqttLobbyService(string username) : this(username, new MqttLobbyConnection()) { }
+        public MqttLobbyService(string username, Func<string, CancellationToken, Task<bool>>? verifySecurityCode = null)
+            : this(username, new MqttLobbyConnection(), verifySecurityCode: verifySecurityCode) { }
 
         public MqttLobbyService(
             string username,
@@ -61,7 +74,8 @@ namespace Battleship.Core.Network
             TimeSpan? heartbeatInterval = null,
             TimeSpan? sessionLease = null,
             TimeSpan? operationTimeout = null,
-            TimeSpan? joinTimeout = null)
+            TimeSpan? joinTimeout = null,
+            Func<string, CancellationToken, Task<bool>>? verifySecurityCode = null)
         {
             if (string.IsNullOrWhiteSpace(username) || username.Length > 128)
                 throw new ArgumentException("A player name between 1 and 128 characters is required.", nameof(username));
@@ -70,7 +84,8 @@ namespace Battleship.Core.Network
             this.heartbeatInterval = Positive(heartbeatInterval ?? TimeSpan.FromSeconds(3));
             this.sessionLease = Positive(sessionLease ?? TimeSpan.FromSeconds(12));
             this.operationTimeout = Positive(operationTimeout ?? TimeSpan.FromSeconds(8));
-            this.joinTimeout = Positive(joinTimeout ?? TimeSpan.FromSeconds(10));
+            this.joinTimeout = Positive(joinTimeout ?? TimeSpan.FromMinutes(2));
+            this.verifySecurityCode = verifySecurityCode;
             connection.MessageReceived += HandleMessage;
             connection.ConnectionLost += HandleConnectionLost;
         }
@@ -111,6 +126,7 @@ namespace Battleship.Core.Network
 
         public async Task HostAsync()
         {
+            RequireSecurityVerification();
             await ConnectLobbyAsync().ConfigureAwait(false);
             await lifecycle.WaitAsync().ConfigureAwait(false);
             try
@@ -122,9 +138,9 @@ namespace Battleship.Core.Network
                     if (paired || pendingJoin != null)
                         throw new InvalidOperationException("A game connection is already in progress.");
                     sessionId = Guid.NewGuid().ToString("N");
-                    agreement?.Dispose();
-                    agreement = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
                     ClearPeer();
+                    CreateAgreement();
+                    isSessionHost = true;
                 }
                 await Bounded(connection.SubscribeAsync(GameTopic(clientId, "+"))).ConfigureAwait(false);
                 lock (sync) hosting = true;
@@ -136,19 +152,29 @@ namespace Battleship.Core.Network
         public async Task StopHostingAsync()
         {
             string? oldSession;
+            LobbyMessage? cancel = null;
+            string? cancelTopic = null;
             lock (sync)
             {
                 oldSession = hosting ? sessionId : null;
+                if (oldSession != null && !paired && secrets != null)
+                {
+                    cancel = ControlMessage("cancel");
+                    cancelTopic = Root + "/clients/" + peerClientId;
+                }
                 hosting = false;
                 if (!paired && pendingJoin == null)
                     ClearPeer();
             }
+            if (cancel != null && connected)
+                await Publish(cancelTopic!, cancel).ConfigureAwait(false);
             if (oldSession != null && connected)
                 await Publish(DiscoveryTopic, new LobbyMessage { Type = "withdraw", SessionId = oldSession, ClientId = clientId }).ConfigureAwait(false);
         }
 
         public async Task JoinAsync(OnlineSession session, CancellationToken cancellationToken = default)
         {
+            RequireSecurityVerification();
             ArgumentNullException.ThrowIfNull(session);
             cancellationToken.ThrowIfCancellationRequested();
             await ConnectLobbyAsync().ConfigureAwait(false);
@@ -158,16 +184,23 @@ namespace Battleship.Core.Network
             {
                 if (hosting || paired || pendingJoin != null)
                     throw new InvalidOperationException("A game connection is already in progress.");
-                if (session.HostClientId == clientId || !ValidId(session.SessionId) || !ValidId(session.HostClientId))
+                if (session.HostClientId == clientId || !ValidId(session.SessionId) || !ValidId(session.HostClientId)
+                    || !DiffieHellmanKeyExchange.IsValidPublicKey(session.PublicKey))
                     throw new ArgumentException("The selected session is invalid.", nameof(session));
+                ClearPeer();
                 sessionId = session.SessionId;
                 peerClientId = session.HostClientId;
                 expectedHostKey = session.PublicKey;
-                agreement?.Dispose();
-                agreement = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-                gameKey = DeriveKey(agreement, session.PublicKey, sessionId);
+                CreateAgreement();
+                peerPublicKey = session.PublicKey;
                 sentSequence = receivedSequence = 0;
                 pendingRequestId = Guid.NewGuid().ToString("N");
+                handshakeRequestId = pendingRequestId;
+                secrets = agreement!.DeriveSession(session.PublicKey, sessionId, pendingRequestId,
+                    session.HostClientId, clientId, isHost: false);
+                agreement.Dispose();
+                agreement = null;
+                verificationCancellation = new CancellationTokenSource();
                 completion = pendingJoin = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 request = new LobbyMessage
                 {
@@ -183,15 +216,24 @@ namespace Battleship.Core.Network
             }
             catch
             {
+                LobbyMessage? cancel = null;
+                string? cancelTopic = null;
                 lock (sync)
                 {
                     if (pendingJoin == completion || (paired && sessionId == session.SessionId && peerClientId == session.HostClientId))
                     {
+                        if (secrets != null)
+                        {
+                            cancel = ControlMessage("cancel");
+                            cancelTopic = Root + "/clients/" + peerClientId;
+                        }
                         pendingJoin = null;
                         pendingRequestId = null;
                         ClearPeer();
                     }
                 }
+                if (cancel != null)
+                    try { await Publish(cancelTopic!, cancel).ConfigureAwait(false); } catch { }
                 throw;
             }
         }
@@ -200,7 +242,7 @@ namespace Battleship.Core.Network
         {
             lock (sync)
             {
-                if (!connected || gameKey == null || peerClientId == null)
+                if (!connected || !SecurityVerified || peerClientId == null)
                     throw new InvalidOperationException("Join a session before starting the game connection.");
             }
             callback();
@@ -220,7 +262,7 @@ namespace Battleship.Core.Network
                 GameMessage packet;
                 lock (sync)
                 {
-                    if (!connected || gameKey == null || peerClientId == null)
+                    if (!connected || !SecurityVerified || peerClientId == null)
                         throw new InvalidOperationException("No opponent is connected.");
                     topic = GameTopic(peerClientId, category.Value);
                     byte[] nonce = RandomNumberGenerator.GetBytes(12);
@@ -228,7 +270,7 @@ namespace Battleship.Core.Network
                     byte[] encrypted = new byte[plaintext.Length];
                     byte[] tag = new byte[16];
                     long sequence = checked(++sentSequence);
-                    using var cipher = new AesGcm(gameKey, 16);
+                    using var cipher = new AesGcm(secrets!.SendingKey, 16);
                     cipher.Encrypt(nonce, plaintext, encrypted, tag, AssociatedData(topic, sequence));
                     packet = new GameMessage
                     {
@@ -251,8 +293,15 @@ namespace Battleship.Core.Network
                 try { await StopHostingAsync().ConfigureAwait(false); }
                 finally
                 {
+                    LobbyMessage? cancel = null;
+                    string? cancelTopic = null;
                     lock (sync)
                     {
+                        if (secrets != null && peerClientId != null)
+                        {
+                            cancel = ControlMessage("cancel");
+                            cancelTopic = Root + "/clients/" + peerClientId;
+                        }
                         connected = false;
                         pendingJoin?.TrySetException(new IOException("The lobby was closed."));
                         pendingJoin = null;
@@ -263,6 +312,8 @@ namespace Battleship.Core.Network
                         sessions.Clear();
                     }
                     SessionsChanged?.Invoke();
+                    if (cancel != null)
+                        try { await Publish(cancelTopic!, cancel).ConfigureAwait(false); } catch { }
                     await Bounded(connection.DisconnectAsync()).ConfigureAwait(false);
                 }
             }
@@ -277,6 +328,8 @@ namespace Battleship.Core.Network
                 {
                     await Task.Delay(heartbeatInterval, token).ConfigureAwait(false);
                     bool changed;
+                    LobbyMessage? cancel = null;
+                    string? cancelTopic = null;
                     lock (sync)
                     {
                         DateTime now = DateTime.UtcNow;
@@ -284,9 +337,21 @@ namespace Battleship.Core.Network
                         foreach (string id in expired) sessions.Remove(id);
                         changed = expired.Length != 0;
                         if (hosting && peerClientId != null && !paired && now >= reservedUntilUtc)
+                        {
+                            if (secrets != null)
+                            {
+                                cancel = ControlMessage("cancel");
+                                cancelTopic = Root + "/clients/" + peerClientId;
+                            }
                             ClearPeer();
+                        }
                     }
                     if (changed) SessionsChanged?.Invoke();
+                    if (cancel != null)
+                    {
+                        SecurityVerificationFailed?.Invoke();
+                        await Publish(cancelTopic!, cancel).ConfigureAwait(false);
+                    }
                     await PublishOffer().ConfigureAwait(false);
                 }
             }
@@ -300,11 +365,15 @@ namespace Battleship.Core.Network
             lock (sync)
             {
                 if (connected && hosting && peerClientId == null)
+                {
+                    if (agreement == null)
+                        CreateAgreement();
                     offer = new LobbyMessage
                     {
                         Type = "offer", SessionId = sessionId, ClientId = clientId,
                         HostName = username, PublicKey = ExportKey(),
                     };
+                }
             }
             return offer == null ? Task.CompletedTask : Publish(DiscoveryTopic, offer);
         }
@@ -345,7 +414,9 @@ namespace Battleship.Core.Network
                 else if (message.Type == "join")
                     await ReceiveJoin(message).ConfigureAwait(false);
                 else if (message.Type == "accept" || message.Type == "reject")
-                    ReceiveJoinResult(message);
+                    await ReceiveJoinResult(message).ConfigureAwait(false);
+                else if (message.Type is "ready" or "verified" or "cancel")
+                    ReceiveSecurityControl(message);
             }
             // Malformed or unauthenticated broker traffic must not escape the callback.
             catch (Exception exception) when (exception is JsonException or CryptographicException or FormatException or ArgumentException or InvalidOperationException or OverflowException) { }
@@ -355,7 +426,7 @@ namespace Battleship.Core.Network
         private void ReceiveOffer(LobbyMessage message)
         {
             if (!ValidId(message.SessionId) || !ValidId(message.ClientId)
-                || string.IsNullOrWhiteSpace(message.HostName) || message.HostName.Length > 128 || !ValidPublicKey(message.PublicKey))
+                || string.IsNullOrWhiteSpace(message.HostName) || message.HostName.Length > 128 || !DiffieHellmanKeyExchange.IsValidPublicKey(message.PublicKey))
                 return;
             bool changed;
             lock (sync)
@@ -372,18 +443,28 @@ namespace Battleship.Core.Network
         private async Task ReceiveJoin(LobbyMessage message)
         {
             if (!ValidId(message.SessionId) || !ValidId(message.ClientId) || !ValidId(message.RequestId)
-                || message.ReplyTopic != Root + "/clients/" + message.ClientId || !ValidPublicKey(message.PublicKey))
+                || message.ReplyTopic != Root + "/clients/" + message.ClientId || !DiffieHellmanKeyExchange.IsValidPublicKey(message.PublicKey))
                 return;
             LobbyMessage result;
             bool accepted = false;
             lock (sync)
             {
-                bool sameReservation = reservedRequestId == message.RequestId && peerClientId == message.ClientId;
+                bool sameReservation = reservedRequestId == message.RequestId && peerClientId == message.ClientId
+                    && peerPublicKey == message.PublicKey;
                 if (hosting && !paired && sessionId == message.SessionId && (peerClientId == null || sameReservation))
                 {
                     if (!sameReservation)
                     {
-                        gameKey = DeriveKey(agreement!, message.PublicKey!, sessionId!);
+                        if (agreement == null)
+                            CreateAgreement();
+                        secrets = agreement!.DeriveSession(message.PublicKey!, sessionId!, message.RequestId!,
+                            clientId, message.ClientId!, isHost: true);
+                        agreement.Dispose();
+                        agreement = null;
+                        peerPublicKey = message.PublicKey;
+                        handshakeRequestId = message.RequestId;
+                        isSessionHost = true;
+                        verificationCancellation = new CancellationTokenSource();
                         peerClientId = message.ClientId;
                         reservedRequestId = message.RequestId;
                         reservedUntilUtc = DateTime.UtcNow + joinTimeout;
@@ -396,7 +477,7 @@ namespace Battleship.Core.Network
                     Type = accepted ? "accept" : "reject", SessionId = message.SessionId,
                     ClientId = clientId, RequestId = message.RequestId,
                     PublicKey = accepted ? ExportKey() : null,
-                    Proof = accepted ? MakeProof(gameKey!, message.RequestId!) : null,
+                    Proof = accepted ? secrets!.CreateProof("accept") : null,
                 };
             }
             if (accepted)
@@ -404,8 +485,10 @@ namespace Battleship.Core.Network
             await Publish(message.ReplyTopic!, result).ConfigureAwait(false);
         }
 
-        private void ReceiveJoinResult(LobbyMessage message)
+        private async Task ReceiveJoinResult(LobbyMessage message)
         {
+            SessionSecrets? current;
+            LobbyMessage ready;
             lock (sync)
             {
                 if (pendingJoin == null || message.RequestId != pendingRequestId || message.SessionId != sessionId || message.ClientId != peerClientId)
@@ -415,15 +498,13 @@ namespace Battleship.Core.Network
                     pendingJoin.TrySetException(new InvalidOperationException("The selected session is already occupied or no longer available."));
                     return;
                 }
-                if (message.PublicKey != expectedHostKey || gameKey == null || message.Proof == null
-                    || !CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(message.Proof), Convert.FromBase64String(MakeProof(gameKey, pendingRequestId!))))
+                if (message.PublicKey != expectedHostKey || secrets == null || !secrets.VerifyProof("accept", message.Proof))
                     return;
-                paired = true;
-                var completion = pendingJoin;
-                pendingJoin = null;
-                pendingRequestId = null;
-                completion.TrySetResult(true);
+                current = secrets;
+                ready = ControlMessage("ready");
             }
+            await Publish(Root + "/clients/" + message.ClientId, ready).ConfigureAwait(false);
+            StartSecurityVerification(current);
         }
 
         private void ReceiveGame(string topic, string payload)
@@ -433,7 +514,7 @@ namespace Battleship.Core.Network
             bool notifyPeer;
             lock (sync)
             {
-                if (gameKey == null || peerClientId == null || !topic.StartsWith(GameTopic(clientId, ""), StringComparison.Ordinal))
+                if (!SecurityVerified || peerClientId == null || !topic.StartsWith(GameTopic(clientId, ""), StringComparison.Ordinal))
                     return;
                 string categoryName = topic[GameTopic(clientId, "").Length..];
                 category = PacketCategory.Get(categoryName);
@@ -446,7 +527,7 @@ namespace Battleship.Core.Network
                 if (nonce.Length != 12 || tag.Length != 16 || ciphertext.Length > 32768)
                     return;
                 byte[] bytes = new byte[ciphertext.Length];
-                using var cipher = new AesGcm(gameKey, 16);
+                using var cipher = new AesGcm(secrets!.ReceivingKey, 16);
                 cipher.Decrypt(nonce, ciphertext, tag, bytes, AssociatedData(topic, packet.Sequence));
                 if (!paired && (!hosting || category != PacketCategory.CONNECT || DateTime.UtcNow >= reservedUntilUtc))
                     return;
@@ -482,10 +563,162 @@ namespace Battleship.Core.Network
             ConnectionLost?.Invoke();
         }
 
+        private bool SecurityVerified => secrets != null && locallyVerified && remotelyVerified;
+
+        private void RequireSecurityVerification()
+        {
+            if (verifySecurityCode == null)
+                throw new InvalidOperationException("A security-code verification callback is required before connecting to another player.");
+        }
+
+        private void CreateAgreement()
+        {
+            agreement?.Dispose();
+            agreement = new DiffieHellmanKeyExchange();
+            ownPublicKey = agreement.PublicKey;
+        }
+
+        // The confirmation proof covers the complete handshake and the sender's role.
+        private LobbyMessage ControlMessage(string type) => new()
+        {
+            Type = type, SessionId = sessionId, ClientId = clientId,
+            RequestId = handshakeRequestId, Proof = secrets!.CreateProof(type),
+        };
+
+        private void ReceiveSecurityControl(LobbyMessage message)
+        {
+            SessionSecrets? current = null;
+            bool failed = false;
+            lock (sync)
+            {
+                if (secrets == null || message.SessionId != sessionId || message.ClientId != peerClientId
+                    || message.RequestId != handshakeRequestId || !secrets.VerifyProof(message.Type!, message.Proof))
+                    return;
+                if (message.Type == "cancel")
+                {
+                    // A completed game cannot be torn down by replaying a handshake control packet.
+                    if (paired)
+                        return;
+                    pendingJoin?.TrySetException(new CryptographicException("The other player rejected the security verification."));
+                    pendingJoin = null;
+                    pendingRequestId = null;
+                    ClearPeer();
+                    failed = true;
+                }
+                else if (message.Type == "verified" || (message.Type == "ready" && isSessionHost))
+                {
+                    current = secrets;
+                    if (message.Type == "verified")
+                        remotelyVerified = true;
+                    CompleteVerifiedJoin();
+                }
+            }
+            if (failed)
+                SecurityVerificationFailed?.Invoke();
+            if (current != null)
+                StartSecurityVerification(current);
+        }
+
+        private void StartSecurityVerification(SessionSecrets current)
+        {
+            CancellationToken token;
+            lock (sync)
+            {
+                if (secrets != current || verificationStarted || verificationCancellation == null)
+                    return;
+                verificationStarted = true;
+                token = verificationCancellation.Token;
+            }
+            _ = VerifyPeerAsync(current, token);
+        }
+
+        private async Task VerifyPeerAsync(SessionSecrets current, CancellationToken token)
+        {
+            try
+            {
+                string code;
+                lock (sync)
+                {
+                    if (secrets != current)
+                        return;
+                    code = current.VerificationCode;
+                }
+                bool accepted = await verifySecurityCode!(code, token).WaitAsync(joinTimeout, token).ConfigureAwait(false);
+                if (!accepted)
+                    throw new CryptographicException("The security codes were not confirmed as matching.");
+                LobbyMessage verified;
+                string topic;
+                lock (sync)
+                {
+                    if (secrets != current || token.IsCancellationRequested)
+                        return;
+                    // The peer can receive this confirmation before the broker acknowledges it.
+                    locallyVerified = true;
+                    verified = ControlMessage("verified");
+                    topic = Root + "/clients/" + peerClientId;
+                }
+                await Publish(topic, verified).ConfigureAwait(false);
+                lock (sync)
+                {
+                    if (secrets != current || token.IsCancellationRequested)
+                        return;
+                    // Do not release JoinAsync until our confirmation was actually sent.
+                    verificationPublished = true;
+                    CompleteVerifiedJoin();
+                }
+            }
+            catch (Exception error)
+            {
+                await RejectSecurityAsync(current, error is TimeoutException
+                    ? new TimeoutException("The security-code comparison timed out.")
+                    : new CryptographicException("Security verification was cancelled or failed.")).ConfigureAwait(false);
+            }
+        }
+
+        private void CompleteVerifiedJoin()
+        {
+            if (!SecurityVerified || !verificationPublished || pendingJoin == null)
+                return;
+            paired = true;
+            var completion = pendingJoin;
+            pendingJoin = null;
+            pendingRequestId = null;
+            completion.TrySetResult(true);
+        }
+
+        private async Task RejectSecurityAsync(SessionSecrets current, Exception error)
+        {
+            LobbyMessage cancel;
+            string topic;
+            lock (sync)
+            {
+                if (secrets != current)
+                    return;
+                cancel = ControlMessage("cancel");
+                topic = Root + "/clients/" + peerClientId;
+                pendingJoin?.TrySetException(error);
+                pendingJoin = null;
+                pendingRequestId = null;
+                ClearPeer();
+            }
+            SecurityVerificationFailed?.Invoke();
+            try { await Publish(topic, cancel).ConfigureAwait(false); } catch { }
+        }
+
         private void ClearPeer()
         {
-            if (gameKey != null) CryptographicOperations.ZeroMemory(gameKey);
-            gameKey = null;
+            verificationCancellation?.Cancel();
+            verificationCancellation?.Dispose();
+            verificationCancellation = null;
+            secrets?.Dispose();
+            secrets = null;
+            agreement?.Dispose();
+            agreement = null;
+            ownPublicKey = null;
+            peerPublicKey = null;
+            handshakeRequestId = null;
+            verificationStarted = locallyVerified = remotelyVerified = verificationPublished = false;
+            isSessionHost = false;
             peerClientId = null;
             reservedRequestId = null;
             expectedHostKey = null;
@@ -493,37 +726,12 @@ namespace Battleship.Core.Network
             sentSequence = receivedSequence = 0;
         }
 
-        private string ExportKey() => Convert.ToBase64String(agreement!.ExportSubjectPublicKeyInfo());
-
-        private static byte[] DeriveKey(ECDiffieHellman ownKey, string publicKey, string session)
-        {
-            using var other = ECDiffieHellman.Create();
-            byte[] encoded = Convert.FromBase64String(publicKey);
-            other.ImportSubjectPublicKeyInfo(encoded, out int consumed);
-            if (consumed != encoded.Length || other.KeySize != 256)
-                throw new CryptographicException("Invalid peer key.");
-            return ownKey.DeriveKeyFromHash(other.PublicKey, HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(Root + "/" + session), null);
-        }
-
-        private static bool ValidPublicKey(string? publicKey)
-        {
-            if (publicKey == null || publicKey.Length > 256)
-                return false;
-            try
-            {
-                using var other = ECDiffieHellman.Create();
-                byte[] bytes = Convert.FromBase64String(publicKey);
-                other.ImportSubjectPublicKeyInfo(bytes, out int consumed);
-                return consumed == bytes.Length && other.KeySize == 256;
-            }
-            catch (Exception error) when (error is CryptographicException or FormatException or ArgumentException) { return false; }
-        }
+        private string ExportKey() => ownPublicKey!;
 
         private static bool ValidId(string? value) => value != null && value.Length is >= 1 and <= 40
             && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
 
         private static byte[] AssociatedData(string topic, long sequence) => Encoding.UTF8.GetBytes(topic + "\n" + sequence.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        private static string MakeProof(byte[] key, string requestId) => Convert.ToBase64String(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes("accept/" + requestId)));
 
         private sealed class LobbyMessage
         {

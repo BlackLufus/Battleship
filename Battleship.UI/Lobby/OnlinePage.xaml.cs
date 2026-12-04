@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
 using Battelship.UI.Lobby;
@@ -56,11 +57,12 @@ namespace Battleship.UI.Lobby
             isBusy = true;
             StatusText.Text = "Verbindung zum MQTT-Broker wird aufgebaut …";
             UpdateButtons();
-            var service = new MqttLobbyService(Variables.Username);
+            var service = new MqttLobbyService(Variables.Username, VerifySecurityCodeAsync);
             lobbyService = service;
             service.SessionsChanged += HandleSessionsChanged;
             service.PeerJoined += HandlePeerJoined;
             service.ConnectionLost += HandleBrokerDisconnect;
+            service.SecurityVerificationFailed += HandleSecurityVerificationFailed;
             try
             {
                 await service.ConnectLobbyAsync();
@@ -91,6 +93,58 @@ namespace Battleship.UI.Lobby
                 if (isActive)
                     RefreshSessions();
             });
+        }
+
+        private async Task<bool> VerifySecurityCodeAsync(string code, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Dialog? verificationDialog = null;
+            await Application.Current.Dispatcher.InvokeAsync(() =>
+            {
+                if (!isActive || lobbyService == null || cancellationToken.IsCancellationRequested)
+                {
+                    completion.TrySetCanceled(cancellationToken);
+                    return;
+                }
+                StatusText.Text = "Sicherheitscode mit dem Mitspieler vergleichen …";
+                verificationDialog = Dialog.Show(Dialog.DialogType.Warning, Dialog.ButtonType.YesNo,
+                    "Sicherheitscode vergleichen",
+                    code + "\nVergleicht alle Gruppen telefonisch oder persönlich, nicht im Spiel."
+                    + "\nSind beide Codes identisch? Sonst Nein wählen.",
+                    result =>
+                    {
+                        if (!isActive || cancellationToken.IsCancellationRequested)
+                        {
+                            completion.TrySetCanceled(cancellationToken);
+                            return;
+                        }
+                        bool confirmed = result == Dialog.Result.Yes;
+                        StatusText.Text = confirmed
+                            ? "Sicherheitscode bestätigt. Warte auf die Bestätigung des Mitspielers …"
+                            : "Sicherheitsprüfung abgebrochen. Es werden keine Spieldaten übertragen.";
+                        completion.TrySetResult(confirmed);
+                    });
+            });
+            using var registration = cancellationToken.Register(() =>
+            {
+                completion.TrySetCanceled(cancellationToken);
+                _ = Application.Current.Dispatcher.InvokeAsync(() => verificationDialog?.Close());
+            });
+            try
+            {
+                return await completion.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                // Close only this prompt so a timed-out handshake cannot block the page.
+                await Application.Current.Dispatcher.InvokeAsync(() =>
+                {
+                    verificationDialog?.Close();
+                    if (isActive && cancellationToken.IsCancellationRequested)
+                        StatusText.Text = "Sicherheitsprüfung abgebrochen oder Zeitlimit erreicht.";
+                });
+            }
         }
 
         private void RefreshSessions()
@@ -179,6 +233,17 @@ namespace Battleship.UI.Lobby
         private void HandleBrokerDisconnect() => HandleConnectionFailure("Die Verbindung zum MQTT-Broker wurde unterbrochen.");
         private void HandleDisconnect() => HandleConnectionFailure("Der Gegner hat das Spiel verlassen.");
         private void HandleTimeout() => HandleConnectionFailure("Der Gegner antwortet nicht mehr.");
+
+        private void HandleSecurityVerificationFailed()
+        {
+            Application.Current.Dispatcher.InvokeAsync(() =>
+            {
+                if (!isActive || transportTransferred)
+                    return;
+                StatusText.Text = "Sicherheitsprüfung abgebrochen oder Zeitlimit erreicht. Die Spielverbindung wurde nicht freigegeben.";
+                UpdateButtons();
+            });
+        }
 
         private void HandleConnectionFailure(string message)
         {
@@ -272,6 +337,28 @@ namespace Battleship.UI.Lobby
                 if (isActive)
                     StatusText.Text = "Beitritt abgebrochen.";
             }
+            catch (CryptographicException)
+            {
+                if (isActive)
+                {
+                    await ReleaseConnectionAsync(false);
+                    if (PublicRadioButton.IsChecked == true)
+                        await StartLobbyAsync();
+                    StatusText.Text = "Sicherheitsprüfung fehlgeschlagen oder abgebrochen. Bitte erneut beitreten.";
+                    Dialog.Show(Dialog.DialogType.Warning, Dialog.ButtonType.Ok, "Sicherheitsprüfung abgebrochen",
+                        "Beide Spieler müssen denselben vollständigen Sicherheitscode unabhängig vergleichen und bestätigen. Die Spielverbindung wurde nicht freigegeben.");
+                }
+            }
+            catch (TimeoutException)
+            {
+                if (isActive)
+                {
+                    await ReleaseConnectionAsync(false);
+                    if (PublicRadioButton.IsChecked == true)
+                        await StartLobbyAsync();
+                    StatusText.Text = "Beitritt oder Sicherheitsprüfung hat zu lange gedauert. Bitte erneut versuchen.";
+                }
+            }
             catch (Exception)
             {
                 if (isActive)
@@ -349,6 +436,7 @@ namespace Battleship.UI.Lobby
                 service.SessionsChanged -= HandleSessionsChanged;
                 service.PeerJoined -= HandlePeerJoined;
                 service.ConnectionLost -= HandleBrokerDisconnect;
+                service.SecurityVerificationFailed -= HandleSecurityVerificationFailed;
             }
             if (!transfer)
             {
